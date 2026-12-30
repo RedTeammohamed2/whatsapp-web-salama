@@ -1,0 +1,223 @@
+package client
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+
+	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/store/sqlstore"
+	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
+	waLog "go.mau.fi/whatsmeow/util/log"
+	"google.golang.org/protobuf/proto"
+	_ "modernc.org/sqlite"
+
+	"salama-wa/wa-bridge/internal/protocol"
+)
+
+type Emitter func(v any)
+
+// Bridge isolates the whatsmeow WhatsApp client behind simple thread-safe methods.
+type Bridge struct {
+	mu        sync.Mutex
+	client    *whatsmeow.Client
+	container *sqlstore.Container
+	emit      Emitter
+}
+
+func NewBridge(emit Emitter) *Bridge {
+	return &Bridge{emit: emit}
+}
+
+func (b *Bridge) Connect(ctx context.Context, sessionDBPath string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if b.client != nil && b.client.IsConnected() {
+		return nil
+	}
+
+	if b.container == nil {
+		dsn := fmt.Sprintf("file:%s?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)", sessionDBPath)
+		container, err := sqlstore.New(ctx, "sqlite", dsn, waLog.Noop)
+		if err != nil {
+			return fmt.Errorf("open session store: %w", err)
+		}
+		b.container = container
+	}
+
+	deviceStore, err := b.container.GetFirstDevice(ctx)
+	if err != nil {
+		return fmt.Errorf("get device store: %w", err)
+	}
+
+	cli := whatsmeow.NewClient(deviceStore, waLog.Noop)
+	cli.AddEventHandler(b.handleEvent)
+	b.client = cli
+
+	if cli.Store.ID == nil {
+		qrChan, err := cli.GetQRChannel(ctx)
+		if err != nil {
+			return fmt.Errorf("get qr channel: %w", err)
+		}
+		if err := cli.Connect(); err != nil {
+			return fmt.Errorf("connect for qr: %w", err)
+		}
+		go b.listenQR(qrChan)
+	} else {
+		if err := cli.Connect(); err != nil {
+			return fmt.Errorf("reconnect: %w", err)
+		}
+	}
+	return nil
+}
+
+func (b *Bridge) listenQR(qrChan <-chan whatsmeow.QRChannelItem) {
+	for evt := range qrChan {
+		switch evt.Event {
+		case "code":
+			b.emit(protocol.NewEvent("event:qr_code", protocol.QRCodeEvent{
+				QRData:       evt.Code,
+				ExpiresInSec: int(evt.Timeout.Seconds()),
+			}))
+		case "timeout", "error":
+			b.emit(protocol.NewEvent("event:disconnected", protocol.DisconnectedEvent{
+				Reason: evt.Event,
+			}))
+		}
+	}
+}
+
+func (b *Bridge) Disconnect() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.client != nil {
+		b.client.Disconnect()
+	}
+	b.emit(protocol.NewEvent("event:disconnected", protocol.DisconnectedEvent{Reason: "manual"}))
+}
+
+func (b *Bridge) Logout(ctx context.Context) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.client == nil {
+		return nil
+	}
+	err := b.client.Logout(ctx)
+	b.client.Disconnect()
+	b.client = nil
+	b.emit(protocol.NewEvent("event:disconnected", protocol.DisconnectedEvent{Reason: "logout"}))
+	return err
+}
+
+func (b *Bridge) SendTyping(ctx context.Context, jidStr string, state string) error {
+	b.mu.Lock()
+	cli := b.client
+	b.mu.Unlock()
+	if cli == nil || !cli.IsConnected() {
+		return fmt.Errorf("whatsapp not connected")
+	}
+	jid, err := types.ParseJID(jidStr)
+	if err != nil {
+		return fmt.Errorf("invalid jid: %w", err)
+	}
+	presence := types.ChatPresencePaused
+	if strings.EqualFold(state, "composing") {
+		presence = types.ChatPresenceComposing
+	}
+	return cli.SendChatPresence(ctx, jid, presence, types.ChatPresenceMediaText)
+}
+
+func (b *Bridge) SendMessage(ctx context.Context, p protocol.SendMessageParams) (string, error) {
+	b.mu.Lock()
+	cli := b.client
+	b.mu.Unlock()
+	if cli == nil || !cli.IsConnected() {
+		return "", fmt.Errorf("whatsapp not connected")
+	}
+	jid, err := types.ParseJID(p.JID)
+	if err != nil {
+		return "", fmt.Errorf("invalid jid: %w", err)
+	}
+
+	msg := &waE2E.Message{}
+	if p.QuotedMsgID != nil && *p.QuotedMsgID != "" {
+		msg.ExtendedTextMessage = &waE2E.ExtendedTextMessage{
+			Text: proto.String(p.Text),
+			ContextInfo: &waE2E.ContextInfo{
+				StanzaID: p.QuotedMsgID,
+			},
+		}
+	} else {
+		msg.Conversation = proto.String(p.Text)
+	}
+
+	resp, err := cli.SendMessage(ctx, jid, msg)
+	if err != nil {
+		return "", fmt.Errorf("send message: %w", err)
+	}
+	return resp.ID, nil
+}
+
+func (b *Bridge) handleEvent(raw any) {
+	switch evt := raw.(type) {
+	case *events.Connected:
+		b.mu.Lock()
+		cli := b.client
+		b.mu.Unlock()
+		if cli != nil && cli.Store.ID != nil {
+			b.emit(protocol.NewEvent("event:connected", protocol.ConnectedEvent{
+				SelfJID:  cli.Store.ID.String(),
+				PushName: cli.Store.PushName,
+			}))
+		}
+	case *events.Disconnected:
+		b.emit(protocol.NewEvent("event:disconnected", protocol.DisconnectedEvent{Reason: "network"}))
+	case *events.LoggedOut:
+		b.emit(protocol.NewEvent("event:disconnected", protocol.DisconnectedEvent{Reason: "logged_out"}))
+	case *events.Message:
+		text, quotedID := extractTextAndQuote(evt.Message)
+		if strings.TrimSpace(text) == "" {
+			return
+		}
+		b.emit(protocol.NewEvent("event:incoming_message", protocol.IncomingMessageEvent{
+			WaMsgID:     evt.Info.ID,
+			SenderJID:   evt.Info.Chat.ToNonAD().String(),
+			SenderName:  evt.Info.PushName,
+			IsGroup:     evt.Info.IsGroup,
+			FromMe:      evt.Info.IsFromMe,
+			Text:        text,
+			QuotedMsgID: quotedID,
+			Timestamp:   evt.Info.Timestamp.Unix(),
+		}))
+	}
+}
+
+func extractTextAndQuote(msg *waE2E.Message) (string, *string) {
+	if msg == nil {
+		return "", nil
+	}
+	if msg.Conversation != nil && *msg.Conversation != "" {
+		return *msg.Conversation, nil
+	}
+	if ext := msg.ExtendedTextMessage; ext != nil {
+		var quoted *string
+		if ext.ContextInfo != nil && ext.ContextInfo.StanzaID != nil && *ext.ContextInfo.StanzaID != "" {
+			id := *ext.ContextInfo.StanzaID
+			quoted = &id
+		}
+		if ext.Text != nil {
+			return *ext.Text, quoted
+		}
+	}
+	if img := msg.ImageMessage; img != nil && img.Caption != nil {
+		return *img.Caption, nil
+	}
+	if doc := msg.DocumentMessage; doc != nil && doc.Caption != nil {
+		return *doc.Caption, nil
+	}
+	return "", nil
+}

@@ -1,0 +1,153 @@
+@import "tailwindcss";
+
+:root,
+[data-theme="dark"] {
+  --bg-mica: #202020;
+  --bg-rail: #1a1a1a;
+  --bg-surface: #2b2b2b;
+  --bg-subtle: #333333;
+  --bg-hover: #3a3a3a;
+  --bg-bubble-in: #2b2b2b;
+  --bg-bubble-out: #0b4f3a;
+  --border-stroke: rgba(255, 255, 255, 0.08);
+  --text-primary: #ffffff;
+  --text-secondary: #b3b3b3;
+  --text-muted: #8a8a8a;
+  --accent-primary: #10b981;
+  --accent-primary-hover: #059669;
+  --accent-info: #60cdff;
+  --accent-info-bg: rgba(96, 205, 255, 0.12);
+  --accent-warning: #f59e0b;
+  --accent-warning-bg: rgba(245, 158, 11, 0.14);
+  --accent-danger: #f43f5e;
+  --accent-danger-bg: rgba(244, 63, 94, 0.14);
+  color-scheme: dark;
+}
+
+[data-theme="light"] {
+  --bg-mica: #f3f3f3;
+  --bg-rail: #eaeaea;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f5f5f5;
+  --bg-hover: #ebebeb;
+  --bg-bubble-in: #ffffff;
+  --bg-bubble-out: #d9fdd3;
+  --border-stroke: rgba(0, 0, 0, 0.08);
+  --text-primary: #1a1a1a;
+  --text-secondary: #5c5c5c;
+  --text-muted: #787878;
+  --accent-primary: #059669;
+  --accent-primary-hover: #047857;
+  --accent-info: #0067c0;
+  --accent-info-bg: rgba(0, 103, 192, 0.1);
+  --accent-warning: #b45309;
+  --accent-warning-bg: rgba(180, 83, 9, 0.1);
+  --accent-danger: #c42b1c;
+  --accent-danger-bg: rgba(196, 43, 28, 0.1);
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: "IBM Plex Sans Arabic", "Segoe UI", system-ui, sans-serif;
+  background-color: var(--bg-mica);
+  color: var(--text-primary);
+  direction: rtl;
+  -webkit-font-smoothing: antialiased;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Fluent subtle scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-stroke);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
+/* SweetAlert2 Windows 11 Fluent RTL overrides */
+.fluent-swal-popup {
+  background: var(--bg-surface) !important;
+  color: var(--text-primary) !important;
+  border: 1px solid var(--border-stroke) !important;
+  border-radius: 12px !important;
+  font-family: "IBM Plex Sans Arabic", "Segoe UI", sans-serif !important;
+  direction: rtl !important;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45) !important;
+}
+
+.fluent-swal-title {
+  color: var(--text-primary) !important;
+  font-size: 18px !important;
+  font-weight: 600 !important;
+}
+
+.fluent-swal-html {
+  color: var(--text-secondary) !important;
+  font-size: 14px !important;
+  line-height: 1.7 !important;
+}
+
+.fluent-swal-confirm {
+  background: var(--accent-primary) !important;
+  color: #ffffff !important;
+  border: none !important;
+  border-radius: 8px !important;
+  padding: 10px 20px !important;
+  font-weight: 600 !important;
+  font-family: inherit !important;
+  cursor: pointer !important;
+}
+.fluent-swal-confirm:hover {
+  background: var(--accent-primary-hover) !important;
+}
+
+.fluent-swal-danger {
+  background: var(--accent-danger) !important;
+  color: #ffffff !important;
+  border: none !important;
+  border-radius: 8px !important;
+  padding: 10px 20px !important;
+  font-weight: 600 !important;
+  font-family: inherit !important;
+  cursor: pointer !important;
+}
+
+.fluent-swal-cancel {
+  background: var(--bg-subtle) !important;
+  color: var(--text-primary) !important;
+  border: 1px solid var(--border-stroke) !important;
+  border-radius: 8px !important;
+  padding: 10px 20px !important;
+  font-weight: 500 !important;
+  font-family: inherit !important;
+  cursor: pointer !important;
+}
+
+.fluent-swal-toast {
+  background: var(--bg-surface) !important;
+  color: var(--text-primary) !important;
+  border: 1px solid var(--border-stroke) !important;
+  border-radius: 10px !important;
+  font-family: "IBM Plex Sans Arabic", "Segoe UI", sans-serif !important;
+  direction: rtl !important;
+}
