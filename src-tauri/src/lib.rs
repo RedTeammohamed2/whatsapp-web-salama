@@ -30,22 +30,37 @@ pub struct AppState {
 }
 
 fn resolve_sidecar_binary(app: &tauri::App) -> PathBuf {
-    let exe_name = if cfg!(windows) {
-        "wa-bridge-x86_64-pc-windows-msvc.exe"
+    let exe_names: &[&str] = if cfg!(windows) {
+        &["wa-bridge.exe", "wa-bridge-x86_64-pc-windows-msvc.exe"]
     } else {
-        "wa-bridge"
+        &["wa-bridge"]
     };
-    if let Ok(res_dir) = app.path().resource_dir() {
-        let bundled = res_dir.join("binaries").join(exe_name);
-        if bundled.exists() {
-            return bundled;
-        }
-        let direct = res_dir.join(exe_name);
-        if direct.exists() {
-            return direct;
+
+    if let Ok(current_exe) = std::env::current_exe() {
+        if let Some(dir) = current_exe.parent() {
+            for name in exe_names {
+                let sibling = dir.join(name);
+                if sibling.exists() {
+                    return sibling;
+                }
+            }
         }
     }
-    PathBuf::from("binaries").join(exe_name)
+
+    if let Ok(res_dir) = app.path().resource_dir() {
+        for name in exe_names {
+            let bundled = res_dir.join("binaries").join(name);
+            if bundled.exists() {
+                return bundled;
+            }
+            let direct = res_dir.join(name);
+            if direct.exists() {
+                return direct;
+            }
+        }
+    }
+
+    PathBuf::from("binaries").join(exe_names[0])
 }
 
 fn spawn_background_workers(app_handle: tauri::AppHandle, state: AppState, mut rx: mpsc::Receiver<DebouncedBatch>) {
