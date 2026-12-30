@@ -21,9 +21,9 @@ func TestExtractTextAndQuote_UnwrapsEphemeralAndQuoted(t *testing.T) {
 		},
 	}
 
-	text, quoted := extractTextAndQuote(msg)
-	if text != "موافق" {
-		t.Fatalf("expected 'موافق', got %q", text)
+	text, quoted, mediaType := extractTextAndQuote(msg)
+	if text != "موافق" || mediaType != "text" {
+		t.Fatalf("expected ('موافق', 'text'), got (%q, %q)", text, mediaType)
 	}
 	if quoted == nil || *quoted != "MSG-SUMMARY-1" {
 		t.Fatalf("expected quoted ID MSG-SUMMARY-1, got %v", quoted)
@@ -32,13 +32,13 @@ func TestExtractTextAndQuote_UnwrapsEphemeralAndQuoted(t *testing.T) {
 
 func TestExtractTextAndQuote_MediaPlaceholdersAndCaptions(t *testing.T) {
 	imgNoCap := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{}}
-	if text, _ := extractTextAndQuote(imgNoCap); text != "[صورة]" {
-		t.Fatalf("expected image placeholder, got %q", text)
+	if text, _, mt := extractTextAndQuote(imgNoCap); text != "[صورة]" || mt != "image" {
+		t.Fatalf("expected image placeholder, got %q (%s)", text, mt)
 	}
 
 	audioPTT := &waE2E.Message{AudioMessage: &waE2E.AudioMessage{PTT: proto.Bool(true)}}
-	if text, _ := extractTextAndQuote(audioPTT); text != "[رسالة صوتية]" {
-		t.Fatalf("expected voice placeholder, got %q", text)
+	if text, _, mt := extractTextAndQuote(audioPTT); text != "[رسالة صوتية]" || mt != "audio" {
+		t.Fatalf("expected voice placeholder, got %q (%s)", text, mt)
 	}
 
 	docNamed := &waE2E.Message{
@@ -50,7 +50,7 @@ func TestExtractTextAndQuote_MediaPlaceholdersAndCaptions(t *testing.T) {
 			},
 		},
 	}
-	if text, _ := extractTextAndQuote(docNamed); text != "[ملف: invoice.pdf]" {
-		t.Fatalf("expected named doc placeholder, got %q", text)
+	if text, _, mt := extractTextAndQuote(docNamed); text != "[ملف: invoice.pdf]" || mt != "document" {
+		t.Fatalf("expected named doc placeholder, got %q (%s)", text, mt)
 	}
 }

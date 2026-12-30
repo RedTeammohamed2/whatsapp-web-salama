@@ -81,6 +81,56 @@ func handleRequest(ctx context.Context, bridge *client.Bridge, emit func(any), r
 		}
 		emit(protocol.NewResultResponse(req.ID, protocol.SyncContactsResult{SyncedContacts: count}))
 
+	case "get_contact_profile":
+		var p protocol.GetProfileParams
+		if err := json.Unmarshal(req.Params, &p); err != nil || p.JID == "" {
+			emit(protocol.NewErrorResponse(req.ID, -32602, "invalid get_contact_profile params"))
+			return
+		}
+		profile, err := bridge.GetContactProfile(ctx, p.JID)
+		if err != nil {
+			emit(protocol.NewErrorResponse(req.ID, -32003, err.Error()))
+			return
+		}
+		emit(protocol.NewResultResponse(req.ID, profile))
+
+	case "fetch_avatars":
+		var p protocol.FetchAvatarsParams
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			emit(protocol.NewErrorResponse(req.ID, -32602, "invalid fetch_avatars params"))
+			return
+		}
+		avatars, err := bridge.FetchAvatars(ctx, p.JIDs)
+		if err != nil {
+			emit(protocol.NewErrorResponse(req.ID, -32006, err.Error()))
+			return
+		}
+		emit(protocol.NewResultResponse(req.ID, protocol.FetchAvatarsResult{Avatars: avatars}))
+
+	case "mark_read":
+		var p protocol.MarkReadParams
+		if err := json.Unmarshal(req.Params, &p); err != nil || p.JID == "" {
+			emit(protocol.NewErrorResponse(req.ID, -32602, "invalid mark_read params"))
+			return
+		}
+		if err := bridge.MarkRead(ctx, p); err != nil {
+			emit(protocol.NewErrorResponse(req.ID, -32004, err.Error()))
+			return
+		}
+		emit(protocol.NewResultResponse(req.ID, map[string]bool{"ok": true}))
+
+	case "request_chat_history":
+		var p protocol.RequestHistoryParams
+		if err := json.Unmarshal(req.Params, &p); err != nil || p.JID == "" {
+			emit(protocol.NewErrorResponse(req.ID, -32602, "invalid request_chat_history params"))
+			return
+		}
+		if err := bridge.RequestChatHistory(ctx, p); err != nil {
+			emit(protocol.NewErrorResponse(req.ID, -32005, err.Error()))
+			return
+		}
+		emit(protocol.NewResultResponse(req.ID, map[string]bool{"ok": true}))
+
 	case "send_typing":
 		var p protocol.SendTypingParams
 		if err := json.Unmarshal(req.Params, &p); err != nil {

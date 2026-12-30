@@ -2,7 +2,13 @@ import { useEffect } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { tauriApi } from '../services/tauriApi';
 import { showToast } from '../components/FluentAlert';
-import type { ApprovalItemView, SystemNotice } from '../types/api';
+import { useUiStore } from '../store/uiStore';
+import type {
+  ApprovalItemView,
+  ChatTypingEvent,
+  ContactPresenceEvent,
+  SystemNotice,
+} from '../types/api';
 
 /**
  * Subscribes to Tauri backend events cleanly (React 19 StrictMode safe:
@@ -10,10 +16,12 @@ import type { ApprovalItemView, SystemNotice } from '../types/api';
  */
 export function useRealtimeEvents() {
   const queryClient = useQueryClient();
+  const setContactTyping = useUiStore((s) => s.setContactTyping);
 
   useEffect(() => {
     let disposed = false;
     let syncDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+    const typingTimers = new Map<number, ReturnType<typeof setTimeout>>();
     const cleanups: Array<() => void> = [];
 
     const register = async <T,>(
@@ -56,6 +64,34 @@ export function useRealtimeEvents() {
         await register('message:received', () => {
           scheduleChatsRefresh();
         });
+        await register('receipt:updated', () => {
+          void queryClient.invalidateQueries({ queryKey: ['messages'] });
+          void queryClient.invalidateQueries({ queryKey: ['chats'] });
+        });
+        await register('contact:profile_updated', () => {
+          void queryClient.invalidateQueries({ queryKey: ['chats'] });
+          void queryClient.invalidateQueries({ queryKey: ['selected-contact'] });
+        });
+        await register<ContactPresenceEvent>('contact:presence', () => {
+          void queryClient.invalidateQueries({ queryKey: ['chats'] });
+          void queryClient.invalidateQueries({ queryKey: ['selected-contact'] });
+        });
+        await register<ChatTypingEvent>('contact:typing', (evt) => {
+          setContactTyping(evt.contactId, evt.state);
+          const prev = typingTimers.get(evt.contactId);
+          if (prev) clearTimeout(prev);
+          if (evt.state !== 'paused') {
+            typingTimers.set(
+              evt.contactId,
+              setTimeout(() => {
+                if (!disposed) {
+                  setContactTyping(evt.contactId, 'paused');
+                }
+                typingTimers.delete(evt.contactId);
+              }, 8000)
+            );
+          }
+        });
         await register<ApprovalItemView>('approval:created', (item) => {
           void queryClient.invalidateQueries({ queryKey: ['chats'] });
           void queryClient.invalidateQueries({ queryKey: ['selected-contact'] });
@@ -90,9 +126,13 @@ export function useRealtimeEvents() {
       if (syncDebounceTimer) {
         clearTimeout(syncDebounceTimer);
       }
+      for (const timer of typingTimers.values()) {
+        clearTimeout(timer);
+      }
+      typingTimers.clear();
       for (const unlisten of cleanups) {
         unlisten();
       }
     };
-  }, [queryClient]);
+  }, [queryClient, setContactTyping]);
 }

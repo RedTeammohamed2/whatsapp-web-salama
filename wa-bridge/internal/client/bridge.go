@@ -35,6 +35,11 @@ type Bridge struct {
 
 func NewBridge(emit Emitter) *Bridge {
 	store.SetOSInfo("Salama WA", [3]uint32{0, 1, 0})
+	store.DeviceProps.RequireFullSync = proto.Bool(true)
+	if store.DeviceProps.HistorySyncConfig != nil {
+		store.DeviceProps.HistorySyncConfig.OnDemandReady = proto.Bool(true)
+		store.DeviceProps.HistorySyncConfig.RecentSyncDaysLimit = proto.Uint32(90)
+	}
 	return &Bridge{
 		emit: emit,
 		ctx:  context.Background(),
@@ -192,6 +197,8 @@ func (b *Bridge) handleEvent(raw any) {
 		ctx := b.ctx
 		b.mu.Unlock()
 		if cli != nil && cli.Store.ID != nil {
+			// Mark available so WhatsApp delivers presence & typing notifications.
+			_ = cli.SendPresence(ctx, types.PresenceAvailable)
 			b.emit(protocol.NewEvent("event:connected", protocol.ConnectedEvent{
 				SelfJID:  cli.Store.ID.String(),
 				PushName: cli.Store.PushName,
@@ -215,6 +222,15 @@ func (b *Bridge) handleEvent(raw any) {
 		b.mu.Unlock()
 		go b.handleHistorySync(ctx, evt)
 
+	case *events.Receipt:
+		b.handleReceipt(evt)
+
+	case *events.Presence:
+		b.handlePresence(evt)
+
+	case *events.ChatPresence:
+		b.handleChatPresence(evt)
+
 	case *events.Disconnected:
 		b.emit(protocol.NewEvent("event:disconnected", protocol.DisconnectedEvent{Reason: "network"}))
 
@@ -222,7 +238,7 @@ func (b *Bridge) handleEvent(raw any) {
 		b.emit(protocol.NewEvent("event:disconnected", protocol.DisconnectedEvent{Reason: "logged_out"}))
 
 	case *events.Message:
-		text, quotedID := extractTextAndQuote(evt.Message)
+		text, quotedID, mediaType := extractTextAndQuote(evt.Message)
 		if strings.TrimSpace(text) == "" {
 			return
 		}
@@ -232,7 +248,6 @@ func (b *Bridge) handleEvent(raw any) {
 		ctx := b.ctx
 		b.mu.Unlock()
 
-		// For DMs, alt address is RecipientAlt when FromMe else SenderAlt.
 		altJID := evt.Info.SenderAlt
 		if evt.Info.IsFromMe && !evt.Info.RecipientAlt.IsEmpty() {
 			altJID = evt.Info.RecipientAlt
@@ -245,7 +260,6 @@ func (b *Bridge) handleEvent(raw any) {
 
 		pushFallback := evt.Info.PushName
 		if evt.Info.IsFromMe {
-			// Don't overwrite the customer's display name with our own push name.
 			pushFallback = ""
 		}
 		displayName := b.resolveDisplayName(ctx, cli, resolvedJID, pushFallback)
@@ -257,8 +271,101 @@ func (b *Bridge) handleEvent(raw any) {
 			IsGroup:     evt.Info.IsGroup || resolvedJID.Server == types.GroupServer,
 			FromMe:      evt.Info.IsFromMe,
 			Text:        text,
+			MediaType:   mediaType,
 			QuotedMsgID: quotedID,
 			Timestamp:   evt.Info.Timestamp.Unix(),
 		}))
 	}
+}
+
+func (b *Bridge) handleReceipt(evt *events.Receipt) {
+	if evt == nil || len(evt.MessageIDs) == 0 {
+		return
+	}
+	var status string
+	switch evt.Type {
+	case types.ReceiptTypeDelivered:
+		status = "DELIVERED"
+	case types.ReceiptTypeRead, types.ReceiptTypeReadSelf:
+		status = "READ"
+	case types.ReceiptTypePlayed, types.ReceiptTypePlayedSelf:
+		status = "PLAYED"
+	default:
+		return
+	}
+
+	b.mu.Lock()
+	cli := b.client
+	ctx := b.ctx
+	b.mu.Unlock()
+
+	resolvedJID, ok := b.resolveChatJID(ctx, cli, evt.Chat, evt.SenderAlt)
+	if !ok {
+		return
+	}
+
+	ids := make([]string, 0, len(evt.MessageIDs))
+	for _, id := range evt.MessageIDs {
+		ids = append(ids, string(id))
+	}
+
+	b.emit(protocol.NewEvent("event:receipt", protocol.ReceiptEvent{
+		ChatJID:    resolvedJID.String(),
+		MessageIDs: ids,
+		Status:     status,
+		Timestamp:  evt.Timestamp.Unix(),
+	}))
+}
+
+func (b *Bridge) handlePresence(evt *events.Presence) {
+	if evt == nil {
+		return
+	}
+	b.mu.Lock()
+	cli := b.client
+	ctx := b.ctx
+	b.mu.Unlock()
+
+	resolvedJID, ok := b.resolveChatJID(ctx, cli, evt.From, types.EmptyJID)
+	if !ok {
+		return
+	}
+	var lastSeen int64
+	if !evt.LastSeen.IsZero() {
+		lastSeen = evt.LastSeen.Unix()
+	}
+	b.emit(protocol.NewEvent("event:presence", protocol.PresenceEvent{
+		ChatJID:  resolvedJID.String(),
+		IsOnline: !evt.Unavailable,
+		LastSeen: lastSeen,
+	}))
+}
+
+func (b *Bridge) handleChatPresence(evt *events.ChatPresence) {
+	if evt == nil {
+		return
+	}
+	b.mu.Lock()
+	cli := b.client
+	ctx := b.ctx
+	b.mu.Unlock()
+
+	resolvedJID, ok := b.resolveChatJID(ctx, cli, evt.Chat, evt.SenderAlt)
+	if !ok {
+		return
+	}
+
+	state := "paused"
+	if evt.State == types.ChatPresenceComposing {
+		if evt.Media == types.ChatPresenceMediaAudio {
+			state = "recording"
+		} else {
+			state = "composing"
+		}
+	}
+
+	b.emit(protocol.NewEvent("event:chat_presence", protocol.ChatPresenceEvent{
+		ChatJID: resolvedJID.String(),
+		State:   state,
+	}))
 }

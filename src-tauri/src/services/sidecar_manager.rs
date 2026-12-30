@@ -19,15 +19,29 @@ pub struct IncomingWaMessage {
     pub is_group: bool,
     pub from_me: bool,
     pub text: String,
+    #[serde(default = "default_media_type")]
+    pub media_type: String,
     pub quoted_msg_id: Option<String>,
     pub timestamp: i64,
+}
+
+fn default_media_type() -> String {
+    "text".to_string()
+}
+
+fn default_receipt_status() -> String {
+    "SENT".to_string()
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct SyncedWaContact {
     pub jid: String,
     pub display_name: String,
+    #[serde(default)]
+    pub about: String,
     pub is_group: bool,
+    #[serde(default)]
+    pub unread_count: i64,
     pub last_message_at: i64,
 }
 
@@ -39,6 +53,11 @@ pub struct SyncedWaMessage {
     pub is_group: bool,
     pub from_me: bool,
     pub text: String,
+    #[serde(default = "default_media_type")]
+    pub media_type: String,
+    pub quoted_msg_id: Option<String>,
+    #[serde(default = "default_receipt_status")]
+    pub receipt_status: String,
     pub timestamp: i64,
 }
 
@@ -66,12 +85,49 @@ pub struct SyncStatusPayload {
     pub synced_messages: i64,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ReceiptPayload {
+    pub chat_jid: String,
+    pub message_ids: Vec<String>,
+    pub status: String,
+    pub timestamp: i64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct PresencePayload {
+    pub chat_jid: String,
+    pub is_online: bool,
+    pub last_seen: i64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ChatPresencePayload {
+    pub chat_jid: String,
+    pub state: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ContactProfilePayload {
+    pub jid: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub avatar_url: String,
+    #[serde(default)]
+    pub about: String,
+    #[serde(default)]
+    pub is_group: bool,
+}
+
 #[derive(Debug, Clone)]
 pub enum SidecarEvent {
     QrCode { qr_data: String, expires_in_sec: i64 },
     Connected { self_jid: String, push_name: String },
     Disconnected { reason: String },
     IncomingMessage(IncomingWaMessage),
+    Receipt(ReceiptPayload),
+    Presence(PresencePayload),
+    ChatPresence(ChatPresencePayload),
     ContactsSync(ContactsSyncPayload),
     HistorySync(HistorySyncPayload),
     SyncStatus(WaSyncStatus),
@@ -213,7 +269,6 @@ impl SidecarManager {
                 }
             }
 
-            // Sidecar exited: clear stdin and fail pending calls.
             *stdin_ref.lock().await = None;
             let mut map = pending.lock().await;
             for (_, tx) in map.drain() {
@@ -298,6 +353,21 @@ impl SidecarManager {
             "event:incoming_message" => {
                 if let Ok(msg) = serde_json::from_value::<IncomingWaMessage>(params) {
                     let _ = events_tx.send(SidecarEvent::IncomingMessage(msg));
+                }
+            }
+            "event:receipt" => {
+                if let Ok(payload) = serde_json::from_value::<ReceiptPayload>(params) {
+                    let _ = events_tx.send(SidecarEvent::Receipt(payload));
+                }
+            }
+            "event:presence" => {
+                if let Ok(payload) = serde_json::from_value::<PresencePayload>(params) {
+                    let _ = events_tx.send(SidecarEvent::Presence(payload));
+                }
+            }
+            "event:chat_presence" => {
+                if let Ok(payload) = serde_json::from_value::<ChatPresencePayload>(params) {
+                    let _ = events_tx.send(SidecarEvent::ChatPresence(payload));
                 }
             }
             "event:contacts_sync" => {
@@ -398,6 +468,65 @@ impl SidecarManager {
             .get("synced_contacts")
             .and_then(Value::as_i64)
             .unwrap_or(0))
+    }
+
+    pub async fn get_contact_profile(&self, jid: &str) -> Result<ContactProfilePayload, AppError> {
+        let res = self
+            .call("get_contact_profile", json!({ "jid": jid }))
+            .await?;
+        serde_json::from_value(res)
+            .map_err(|_| AppError::Sidecar("تعذّر قراءة بيانات جهة الاتصال".to_string()))
+    }
+
+    pub async fn fetch_avatars(
+        &self,
+        jids: &[String],
+    ) -> Result<HashMap<String, String>, AppError> {
+        if jids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let res = self
+            .call("fetch_avatars", json!({ "jids": jids }))
+            .await?;
+        let map = res
+            .get("avatars")
+            .and_then(|v| serde_json::from_value::<HashMap<String, String>>(v.clone()).ok())
+            .unwrap_or_default();
+        Ok(map)
+    }
+
+    pub async fn mark_read(&self, jid: &str, message_ids: &[String]) -> Result<(), AppError> {
+        if message_ids.is_empty() {
+            return Ok(());
+        }
+        self.call(
+            "mark_read",
+            json!({ "jid": jid, "message_ids": message_ids }),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    pub async fn request_chat_history(
+        &self,
+        jid: &str,
+        oldest_msg_id: &str,
+        oldest_from_me: bool,
+        oldest_timestamp: i64,
+        count: i64,
+    ) -> Result<(), AppError> {
+        self.call(
+            "request_chat_history",
+            json!({
+                "jid": jid,
+                "oldest_msg_id": oldest_msg_id,
+                "oldest_from_me": oldest_from_me,
+                "oldest_timestamp": oldest_timestamp,
+                "count": count,
+            }),
+        )
+        .await
+        .map(|_| ())
     }
 
     pub async fn disconnect(&self) -> Result<(), AppError> {

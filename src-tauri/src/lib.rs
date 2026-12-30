@@ -13,11 +13,12 @@ use services::{
     AiOrchestratorService, ApprovalService, DebounceService, DebouncedBatch, OutboundRateLimiter,
     SecretsService, SidecarEvent, SidecarManager, SyncService,
 };
+use std::collections::HashSet;
 use std::path::PathBuf;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{Emitter, Manager, WindowEvent};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Mutex};
 use utils::jid_to_contact_identifier;
 
 #[derive(Clone)]
@@ -27,6 +28,7 @@ pub struct AppState {
     pub sidecar: SidecarManager,
     pub secrets: SecretsService,
     pub debounce: DebounceService,
+    pub avatar_checked: std::sync::Arc<Mutex<HashSet<i64>>>,
     pub _log_guard: std::sync::Arc<Option<tracing_appender::non_blocking::WorkerGuard>>,
 }
 
@@ -146,6 +148,52 @@ fn spawn_background_workers(
                     let _ = app_for_evt.emit("wa:status", &status);
                     let _ = app_for_evt.emit("logs:updated", ());
                 }
+                SidecarEvent::Receipt(receipt) => {
+                    if let Ok(updated) = state_for_evt
+                        .approval_service
+                        .messages
+                        .update_receipt_status(&receipt.message_ids, &receipt.status)
+                        .await
+                    {
+                        if updated > 0 {
+                            let _ = app_for_evt.emit("receipt:updated", &receipt.chat_jid);
+                        }
+                    }
+                }
+                SidecarEvent::Presence(pres) => {
+                    if let Ok(Some(contact_id)) = state_for_evt
+                        .approval_service
+                        .contacts
+                        .update_presence_by_jid(&pres.chat_jid, pres.is_online, pres.last_seen)
+                        .await
+                    {
+                        let _ = app_for_evt.emit(
+                            "contact:presence",
+                            models::ContactPresenceEvent {
+                                contact_id,
+                                is_online: pres.is_online,
+                                last_seen_at: pres.last_seen,
+                            },
+                        );
+                    }
+                }
+                SidecarEvent::ChatPresence(cp) => {
+                    if let Ok(Some(contact)) = state_for_evt
+                        .approval_service
+                        .contacts
+                        .find_by_jid(&cp.chat_jid)
+                        .await
+                    {
+                        let _ = app_for_evt.emit(
+                            "contact:typing",
+                            models::ChatTypingEvent {
+                                contact_id: contact.id,
+                                jid: cp.chat_jid,
+                                state: cp.state,
+                            },
+                        );
+                    }
+                }
                 SidecarEvent::IncomingMessage(msg) => {
                     let Ok(settings) = state_for_evt.approval_service.settings.get_all().await
                     else {
@@ -218,11 +266,14 @@ fn spawn_background_workers(
                     let Ok(Some(db_msg_id)) = state_for_evt
                         .approval_service
                         .messages
-                        .insert_message(
+                        .insert_rich_message(
                             &msg.wa_msg_id,
                             contact.id,
                             direction,
                             &msg.text,
+                            &msg.media_type,
+                            msg.quoted_msg_id.as_deref(),
+                            "SENT",
                             None,
                             msg.timestamp,
                         )
@@ -230,6 +281,14 @@ fn spawn_background_workers(
                     else {
                         continue;
                     };
+
+                    if !msg.from_me {
+                        let _ = state_for_evt
+                            .approval_service
+                            .contacts
+                            .increment_unread(contact.id)
+                            .await;
+                    }
 
                     let _ = app_for_evt.emit("message:received", &contact.id);
 
@@ -359,6 +418,7 @@ pub fn run() {
                 sidecar,
                 secrets,
                 debounce,
+                avatar_checked: std::sync::Arc::new(Mutex::new(HashSet::new())),
                 _log_guard: log_guard,
             };
 
@@ -392,6 +452,10 @@ pub fn run() {
             commands::approval_cmd::summarize_chat_now,
             commands::chat_cmd::list_chats,
             commands::chat_cmd::get_contact,
+            commands::chat_cmd::fetch_contact_profile,
+            commands::chat_cmd::hydrate_contact_avatars,
+            commands::chat_cmd::mark_chat_read,
+            commands::chat_cmd::request_older_messages,
             commands::chat_cmd::list_chat_messages,
             commands::chat_cmd::send_manual_message,
             commands::chat_cmd::update_contact_filter,

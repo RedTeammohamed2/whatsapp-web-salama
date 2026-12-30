@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/waWeb"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 
@@ -17,7 +18,7 @@ const (
 	historyMsgBatchSize   = 200
 )
 
-// isIgnoredServer filters out broadcast lists, status updates, and newsletters.
+// isIgnoredJID filters out broadcast lists, status updates, and newsletters.
 func isIgnoredJID(jid types.JID) bool {
 	if jid.IsEmpty() {
 		return true
@@ -84,6 +85,22 @@ func (b *Bridge) resolveDisplayName(ctx context.Context, cli *whatsmeow.Client, 
 	return ""
 }
 
+func webMsgReceiptStatus(webMsg *waWeb.WebMessageInfo) string {
+	if webMsg == nil {
+		return "SENT"
+	}
+	switch webMsg.GetStatus() {
+	case waWeb.WebMessageInfo_READ:
+		return "READ"
+	case waWeb.WebMessageInfo_PLAYED:
+		return "PLAYED"
+	case waWeb.WebMessageInfo_DELIVERY_ACK:
+		return "DELIVERED"
+	default:
+		return "SENT"
+	}
+}
+
 // SyncContactsAuto throttles back-to-back automatic sync triggers
 // (e.g. Connected immediately followed by OfflineSyncCompleted).
 func (b *Bridge) SyncContactsAuto(ctx context.Context) (int, error) {
@@ -121,7 +138,6 @@ func (b *Bridge) SyncContacts(ctx context.Context) (int, error) {
 				if !ok {
 					continue
 				}
-				// Skip pure unresolved LID entries with no name during cold contact dump.
 				name := pickContactName(info)
 				if resolved.Server == types.HiddenUserServer && name == "" {
 					continue
@@ -140,7 +156,7 @@ func (b *Bridge) SyncContacts(ctx context.Context) (int, error) {
 		}
 	}
 
-	// Best-effort fetch of joined groups so group names are available when groups are enabled.
+	// Fetch joined groups so group names and descriptions (Topic) are available.
 	if cli.IsConnected() {
 		if groups, err := cli.GetJoinedGroups(ctx); err == nil {
 			for _, g := range groups {
@@ -151,6 +167,7 @@ func (b *Bridge) SyncContacts(ctx context.Context) (int, error) {
 				dedup[jidStr] = protocol.SyncedContact{
 					JID:           jidStr,
 					DisplayName:   strings.TrimSpace(g.Name),
+					About:         strings.TrimSpace(g.Topic),
 					IsGroup:       true,
 					LastMessageAt: 0,
 				}
@@ -190,7 +207,7 @@ func (b *Bridge) SyncContacts(ctx context.Context) (int, error) {
 	return len(all), nil
 }
 
-// handleHistorySync ingests WhatsApp multi-device HistorySync blobs (recent chats + messages)
+// handleHistorySync ingests WhatsApp multi-device HistorySync blobs (recent & older chats + messages)
 // and streams them in clean batches to Rust for fast transactional SQLite persistence.
 func (b *Bridge) handleHistorySync(ctx context.Context, evt *events.HistorySync) {
 	if evt == nil || evt.Data == nil {
@@ -268,7 +285,7 @@ func (b *Bridge) handleHistorySync(ctx context.Context, evt *events.HistorySync)
 				continue
 			}
 
-			text, _ := extractTextAndQuote(webMsg.GetMessage())
+			text, quotedID, mediaType := extractTextAndQuote(webMsg.GetMessage())
 			if strings.TrimSpace(text) == "" {
 				continue
 			}
@@ -287,13 +304,16 @@ func (b *Bridge) handleHistorySync(ctx context.Context, evt *events.HistorySync)
 			}
 
 			syncedMsgs = append(syncedMsgs, protocol.SyncedMessage{
-				WaMsgID:     key.GetID(),
-				ChatJID:     jidStr,
-				DisplayName: msgDisplayName,
-				IsGroup:     isGroup,
-				FromMe:      key.GetFromMe(),
-				Text:        text,
-				Timestamp:   ts,
+				WaMsgID:       key.GetID(),
+				ChatJID:       jidStr,
+				DisplayName:   msgDisplayName,
+				IsGroup:       isGroup,
+				FromMe:        key.GetFromMe(),
+				Text:          text,
+				MediaType:     mediaType,
+				QuotedMsgID:   quotedID,
+				ReceiptStatus: webMsgReceiptStatus(webMsg),
+				Timestamp:     ts,
 			})
 			totalMsgs++
 
@@ -312,6 +332,7 @@ func (b *Bridge) handleHistorySync(ctx context.Context, evt *events.HistorySync)
 			JID:           jidStr,
 			DisplayName:   convName,
 			IsGroup:       isGroup,
+			UnreadCount:   int(conv.GetUnreadCount()),
 			LastMessageAt: lastTS,
 		})
 	}

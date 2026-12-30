@@ -8,15 +8,15 @@ import (
 )
 
 // extractTextAndQuote recursively unwraps WhatsApp container messages
-// (ephemeral/disappearing, view-once, edited, document-with-caption) and extracts
-// readable text plus any quoted message StanzaID.
-func extractTextAndQuote(msg *waE2E.Message) (string, *string) {
+// (ephemeral/disappearing, view-once, edited, document-with-caption) and returns
+// readable text, any quoted message StanzaID, and normalized media type.
+func extractTextAndQuote(msg *waE2E.Message) (string, *string, string) {
 	return extractTextAndQuoteDepth(msg, 0)
 }
 
-func extractTextAndQuoteDepth(msg *waE2E.Message, depth int) (string, *string) {
+func extractTextAndQuoteDepth(msg *waE2E.Message, depth int) (string, *string, string) {
 	if msg == nil || depth > 5 {
-		return "", nil
+		return "", nil, "text"
 	}
 
 	// Unwrap WhatsApp wrapper containers (common in disappearing chats & edited messages).
@@ -43,70 +43,70 @@ func extractTextAndQuoteDepth(msg *waE2E.Message, depth int) (string, *string) {
 	}
 
 	if conv := strings.TrimSpace(msg.GetConversation()); conv != "" {
-		return conv, nil
+		return conv, nil, "text"
 	}
 
 	if ext := msg.GetExtendedTextMessage(); ext != nil {
 		quoted := extractQuotedID(ext.GetContextInfo())
 		if txt := strings.TrimSpace(ext.GetText()); txt != "" {
-			return txt, quoted
+			return txt, quoted, "text"
 		}
 	}
 
 	if img := msg.GetImageMessage(); img != nil {
 		quoted := extractQuotedID(img.GetContextInfo())
 		if cap := strings.TrimSpace(img.GetCaption()); cap != "" {
-			return cap, quoted
+			return cap, quoted, "image"
 		}
-		return "[صورة]", quoted
+		return "[صورة]", quoted, "image"
 	}
 
 	if vid := msg.GetVideoMessage(); vid != nil {
 		quoted := extractQuotedID(vid.GetContextInfo())
 		if cap := strings.TrimSpace(vid.GetCaption()); cap != "" {
-			return cap, quoted
+			return cap, quoted, "video"
 		}
-		return "[فيديو]", quoted
+		return "[فيديو]", quoted, "video"
 	}
 
 	if doc := msg.GetDocumentMessage(); doc != nil {
 		quoted := extractQuotedID(doc.GetContextInfo())
 		if cap := strings.TrimSpace(doc.GetCaption()); cap != "" {
-			return cap, quoted
+			return cap, quoted, "document"
 		}
 		if name := strings.TrimSpace(doc.GetFileName()); name != "" {
-			return fmt.Sprintf("[ملف: %s]", name), quoted
+			return fmt.Sprintf("[ملف: %s]", name), quoted, "document"
 		}
-		return "[ملف]", quoted
+		return "[ملف]", quoted, "document"
 	}
 
 	if aud := msg.GetAudioMessage(); aud != nil {
 		quoted := extractQuotedID(aud.GetContextInfo())
 		if aud.GetPTT() {
-			return "[رسالة صوتية]", quoted
+			return "[رسالة صوتية]", quoted, "audio"
 		}
-		return "[ملف صوتي]", quoted
+		return "[ملف صوتي]", quoted, "audio"
 	}
 
 	if st := msg.GetStickerMessage(); st != nil {
-		return "[ملصق]", extractQuotedID(st.GetContextInfo())
+		return "[ملصق]", extractQuotedID(st.GetContextInfo()), "sticker"
 	}
 
 	if loc := msg.GetLocationMessage(); loc != nil {
 		if name := strings.TrimSpace(loc.GetName()); name != "" {
-			return fmt.Sprintf("[موقع: %s]", name), extractQuotedID(loc.GetContextInfo())
+			return fmt.Sprintf("[موقع: %s]", name), extractQuotedID(loc.GetContextInfo()), "location"
 		}
-		return "[موقع جغرافي]", extractQuotedID(loc.GetContextInfo())
+		return "[موقع جغرافي]", extractQuotedID(loc.GetContextInfo()), "location"
 	}
 
 	if contact := msg.GetContactMessage(); contact != nil {
 		if name := strings.TrimSpace(contact.GetDisplayName()); name != "" {
-			return fmt.Sprintf("[جهة اتصال: %s]", name), extractQuotedID(contact.GetContextInfo())
+			return fmt.Sprintf("[جهة اتصال: %s]", name), extractQuotedID(contact.GetContextInfo()), "contact"
 		}
-		return "[جهة اتصال]", extractQuotedID(contact.GetContextInfo())
+		return "[جهة اتصال]", extractQuotedID(contact.GetContextInfo()), "contact"
 	}
 
-	return "", nil
+	return "", nil, "text"
 }
 
 func extractQuotedID(ctx *waE2E.ContextInfo) *string {

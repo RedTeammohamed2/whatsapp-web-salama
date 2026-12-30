@@ -54,6 +54,39 @@ type SyncContactsResult struct {
 	SyncedContacts int `json:"synced_contacts"`
 }
 
+type GetProfileParams struct {
+	JID string `json:"jid"`
+}
+
+type FetchAvatarsParams struct {
+	JIDs []string `json:"jids"`
+}
+
+type FetchAvatarsResult struct {
+	Avatars map[string]string `json:"avatars"`
+}
+
+type ContactProfileResult struct {
+	JID         string `json:"jid"`
+	DisplayName string `json:"display_name"`
+	AvatarURL   string `json:"avatar_url"`
+	About       string `json:"about"`
+	IsGroup     bool   `json:"is_group"`
+}
+
+type MarkReadParams struct {
+	JID        string   `json:"jid"`
+	MessageIDs []string `json:"message_ids"`
+}
+
+type RequestHistoryParams struct {
+	JID             string `json:"jid"`
+	OldestMsgID     string `json:"oldest_msg_id"`
+	OldestFromMe    bool   `json:"oldest_from_me"`
+	OldestTimestamp int64  `json:"oldest_timestamp"`
+	Count           int    `json:"count"`
+}
+
 type QRCodeEvent struct {
 	QRData       string `json:"qr_data"`
 	ExpiresInSec int    `json:"expires_in_sec"`
@@ -75,25 +108,49 @@ type IncomingMessageEvent struct {
 	IsGroup     bool    `json:"is_group"`
 	FromMe      bool    `json:"from_me"`
 	Text        string  `json:"text"`
+	MediaType   string  `json:"media_type"`
 	QuotedMsgID *string `json:"quoted_msg_id,omitempty"`
 	Timestamp   int64   `json:"timestamp"`
+}
+
+type ReceiptEvent struct {
+	ChatJID    string   `json:"chat_jid"`
+	MessageIDs []string `json:"message_ids"`
+	Status     string   `json:"status"`
+	Timestamp  int64    `json:"timestamp"`
+}
+
+type PresenceEvent struct {
+	ChatJID  string `json:"chat_jid"`
+	IsOnline bool   `json:"is_online"`
+	LastSeen int64  `json:"last_seen"`
+}
+
+type ChatPresenceEvent struct {
+	ChatJID string `json:"chat_jid"`
+	State   string `json:"state"`
 }
 
 type SyncedContact struct {
 	JID           string `json:"jid"`
 	DisplayName   string `json:"display_name"`
+	About         string `json:"about,omitempty"`
 	IsGroup       bool   `json:"is_group"`
+	UnreadCount   int    `json:"unread_count"`
 	LastMessageAt int64  `json:"last_message_at"`
 }
 
 type SyncedMessage struct {
-	WaMsgID     string `json:"wa_msg_id"`
-	ChatJID     string `json:"chat_jid"`
-	DisplayName string `json:"display_name"`
-	IsGroup     bool   `json:"is_group"`
-	FromMe      bool   `json:"from_me"`
-	Text        string `json:"text"`
-	Timestamp   int64  `json:"timestamp"`
+	WaMsgID       string  `json:"wa_msg_id"`
+	ChatJID       string  `json:"chat_jid"`
+	DisplayName   string  `json:"display_name"`
+	IsGroup       bool    `json:"is_group"`
+	FromMe        bool    `json:"from_me"`
+	Text          string  `json:"text"`
+	MediaType     string  `json:"media_type"`
+	QuotedMsgID   *string `json:"quoted_msg_id,omitempty"`
+	ReceiptStatus string  `json:"receipt_status"`
+	Timestamp     int64   `json:"timestamp"`
 }
 
 type ContactsSyncEvent struct {

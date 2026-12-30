@@ -135,9 +135,14 @@ pub struct Contact {
     pub jid: String,
     pub phone_e164: String,
     pub display_name: String,
+    pub avatar_url: String,
+    pub about_text: String,
     pub is_group: bool,
     pub filter_mode: String,
     pub custom_prompt_id: Option<i64>,
+    pub unread_count: i64,
+    pub last_seen_at: i64,
+    pub is_online: bool,
     pub last_message_at: i64,
     pub created_at: i64,
 }
@@ -149,11 +154,18 @@ pub struct ContactSummary {
     pub jid: String,
     pub phone_e164: String,
     pub display_name: String,
+    pub avatar_url: String,
+    pub about_text: String,
     pub is_group: bool,
     pub filter_mode: String,
     pub custom_prompt_id: Option<i64>,
+    pub unread_count: i64,
+    pub last_seen_at: i64,
+    pub is_online: bool,
     pub last_message_at: i64,
     pub last_message_preview: String,
+    pub last_message_direction: String,
+    pub last_message_receipt: String,
     pub pending_count: i64,
 }
 
@@ -165,6 +177,9 @@ pub struct ChatMessage {
     pub contact_id: i64,
     pub direction: String,
     pub body: String,
+    pub media_type: String,
+    pub quoted_msg_id: Option<String>,
+    pub receipt_status: String,
     pub batch_id: Option<String>,
     pub timestamp: i64,
 }
@@ -346,4 +361,20 @@ impl Default for WaSyncStatus {
 pub struct SystemNotice {
     pub level: String,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatTypingEvent {
+    pub contact_id: i64,
+    pub jid: String,
+    pub state: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContactPresenceEvent {
+    pub contact_id: i64,
+    pub is_online: bool,
+    pub last_seen_at: i64,
 }

@@ -13,6 +13,7 @@ export type ApprovalStatus =
   | 'FAILED';
 export type ApprovedVia = 'DESKTOP_UI' | 'WHATSAPP_CMD';
 export type MessageDirection = 'IN' | 'OUT';
+export type ReceiptStatus = 'PENDING' | 'SENT' | 'DELIVERED' | 'READ' | 'PLAYED';
 export type LogLevel = 'INFO' | 'WARN' | 'ERROR';
 
 export interface PageRequest {
@@ -33,11 +34,18 @@ export interface ContactSummary {
   jid: string;
   phoneE164: string;
   displayName: string;
+  avatarUrl: string;
+  aboutText: string;
   isGroup: boolean;
   filterMode: FilterMode;
   customPromptId: number | null;
+  unreadCount: number;
+  lastSeenAt: number;
+  isOnline: boolean;
   lastMessageAt: number;
   lastMessagePreview: string;
+  lastMessageDirection: string;
+  lastMessageReceipt: string;
   pendingCount: number;
 }
 
@@ -47,6 +55,9 @@ export interface ChatMessage {
   contactId: number;
   direction: MessageDirection;
   body: string;
+  mediaType: string;
+  quotedMsgId: string | null;
+  receiptStatus: ReceiptStatus;
   batchId: string | null;
   timestamp: number;
 }
@@ -146,4 +157,16 @@ export interface WaSyncStatus {
 export interface SystemNotice {
   level: 'info' | 'warning' | 'error';
   message: string;
+}
+
+export interface ChatTypingEvent {
+  contactId: number;
+  jid: string;
+  state: 'composing' | 'recording' | 'paused';
+}
+
+export interface ContactPresenceEvent {
+  contactId: number;
+  isOnline: boolean;
+  lastSeenAt: number;
 }

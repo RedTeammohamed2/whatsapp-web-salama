@@ -68,21 +68,43 @@ export const tauriApi = {
     invoke<ApprovalItemView>('summarize_chat_now', { contactId }),
 
   // Chats
-  listChats: (pageReq: PageRequest, search?: string, onlyPending = false) =>
+  listChats: (
+    pageReq: PageRequest,
+    search?: string,
+    onlyPending = false,
+    onlyWithMessages = false
+  ) =>
     invoke<PaginatedResponse<ContactSummary>>('list_chats', {
       pageReq,
       search: search ?? null,
       onlyPending,
+      onlyWithMessages,
     }),
   getContact: (contactId: number) =>
     invoke<ContactSummary | null>('get_contact', { contactId }),
+  fetchContactProfile: (contactId: number) =>
+    invoke<ContactSummary>('fetch_contact_profile', { contactId }),
+  hydrateContactAvatars: (contactIds: number[]) =>
+    invoke<number>('hydrate_contact_avatars', { contactIds }),
+  markChatRead: (contactId: number) =>
+    invoke<void>('mark_chat_read', { contactId }),
+  requestOlderMessages: (contactId: number) =>
+    invoke<void>('request_older_messages', { contactId }),
   listChatMessages: (contactId: number, pageReq: PageRequest) =>
     invoke<PaginatedResponse<ChatMessage>>('list_chat_messages', {
       contactId,
       pageReq,
     }),
-  sendManualMessage: (contactId: number, text: string) =>
-    invoke<ChatMessage>('send_manual_message', { contactId, text }),
+  sendManualMessage: (
+    contactId: number,
+    text: string,
+    quotedMsgId?: string | null
+  ) =>
+    invoke<ChatMessage>('send_manual_message', {
+      contactId,
+      text,
+      quotedMsgId: quotedMsgId ?? null,
+    }),
   updateContactFilter: (
     contactId: number,
     filterMode: FilterMode,

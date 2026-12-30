@@ -34,7 +34,9 @@ impl SyncService {
                 jid: c.jid,
                 phone_e164: phone,
                 display_name: c.display_name,
+                about_text: c.about,
                 is_group: c.is_group,
+                unread_count: c.unread_count,
                 last_message_at: c.last_message_at,
             });
         }
@@ -65,7 +67,6 @@ impl SyncService {
         &self,
         payload: HistorySyncPayload,
     ) -> Result<(usize, usize), AppError> {
-        // 1. Collect all unique contacts referenced by conversations or messages.
         let mut contact_map: HashMap<String, UpsertContactInput> = HashMap::new();
 
         for c in payload.conversations {
@@ -78,7 +79,9 @@ impl SyncService {
                     jid: c.jid,
                     phone_e164: phone,
                     display_name: c.display_name,
+                    about_text: c.about,
                     is_group: c.is_group,
+                    unread_count: c.unread_count,
                     last_message_at: c.last_message_at,
                 },
             );
@@ -102,7 +105,9 @@ impl SyncService {
                     jid: m.chat_jid.clone(),
                     phone_e164: phone,
                     display_name: m.display_name.clone(),
+                    about_text: String::new(),
                     is_group: m.is_group,
+                    unread_count: 0,
                     last_message_at: m.timestamp,
                 });
         }
@@ -110,7 +115,6 @@ impl SyncService {
         let contacts_vec: Vec<UpsertContactInput> = contact_map.into_values().collect();
         let synced_contacts = self.contacts.upsert_batch(&contacts_vec).await?;
 
-        // 2. Resolve contact IDs once per unique JID (zero N+1 per message).
         let mut jid_to_id: HashMap<String, i64> = HashMap::new();
         for c in &contacts_vec {
             if let Ok(Some(row)) = self.contacts.find_by_jid(&c.jid).await {
@@ -118,7 +122,6 @@ impl SyncService {
             }
         }
 
-        // 3. Bulk-insert messages in a single SQLite transaction.
         let mut msg_rows = Vec::with_capacity(payload.messages.len());
         for m in payload.messages {
             if let Some(&contact_id) = jid_to_id.get(&m.chat_jid) {
@@ -127,6 +130,9 @@ impl SyncService {
                     contact_id,
                     direction: if m.from_me { "OUT" } else { "IN" }.to_string(),
                     body: m.text,
+                    media_type: m.media_type,
+                    quoted_msg_id: m.quoted_msg_id,
+                    receipt_status: m.receipt_status,
                     timestamp: m.timestamp,
                 });
             }
@@ -173,13 +179,17 @@ mod tests {
                     SyncedWaContact {
                         jid: "201012345678@s.whatsapp.net".into(),
                         display_name: "أحمد علي".into(),
+                        about: "متاح دائماً".into(),
                         is_group: false,
+                        unread_count: 2,
                         last_message_at: 2000,
                     },
                     SyncedWaContact {
                         jid: "status@broadcast".into(),
                         display_name: "Status".into(),
+                        about: String::new(),
                         is_group: false,
+                        unread_count: 0,
                         last_message_at: 3000,
                     },
                 ],
@@ -191,6 +201,9 @@ mod tests {
                         is_group: false,
                         from_me: false,
                         text: "السلام عليكم".into(),
+                        media_type: "text".into(),
+                        quoted_msg_id: None,
+                        receipt_status: "READ".into(),
                         timestamp: 1900,
                     },
                     SyncedWaMessage {
@@ -200,6 +213,9 @@ mod tests {
                         is_group: false,
                         from_me: true,
                         text: "وعليكم السلام".into(),
+                        media_type: "text".into(),
+                        quoted_msg_id: Some("HIST-1".into()),
+                        receipt_status: "READ".into(),
                         timestamp: 2000,
                     },
                 ],
@@ -211,7 +227,6 @@ mod tests {
         assert_eq!(c_count, 1);
         assert_eq!(m_count, 2);
 
-        // Re-ingesting the exact same batch must be idempotent (0 new messages).
         let (_c2, m2) = svc
             .ingest_history(HistorySyncPayload {
                 conversations: vec![],
@@ -222,6 +237,9 @@ mod tests {
                     is_group: false,
                     from_me: false,
                     text: "السلام عليكم".into(),
+                    media_type: "text".into(),
+                    quoted_msg_id: None,
+                    receipt_status: "READ".into(),
                     timestamp: 1900,
                 }],
                 is_final: true,
@@ -231,10 +249,13 @@ mod tests {
         assert_eq!(m2, 0);
 
         let page = contacts
-            .list_paginated(PageRequest { page: 1, page_size: 10 }, None, false)
+            .list_paginated(PageRequest { page: 1, page_size: 10 }, None, false, false)
             .await
             .unwrap();
         assert_eq!(page.total_items, 1);
         assert_eq!(page.items[0].last_message_preview, "وعليكم السلام");
+        assert_eq!(page.items[0].last_message_receipt, "READ");
+        assert_eq!(page.items[0].unread_count, 2);
+        assert_eq!(page.items[0].about_text, "متاح دائماً");
     }
 }
