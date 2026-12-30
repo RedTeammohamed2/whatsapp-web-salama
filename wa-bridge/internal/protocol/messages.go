@@ -97,8 +97,9 @@ type SyncedMessage struct {
 }
 
 type ContactsSyncEvent struct {
-	Contacts []SyncedContact `json:"contacts"`
-	IsFinal  bool            `json:"is_final"`
+	Contacts      []SyncedContact `json:"contacts"`
+	TotalContacts int             `json:"total_contacts"`
+	IsFinal       bool            `json:"is_final"`
 }
 
 type HistorySyncEvent struct {

@@ -40,16 +40,23 @@ impl SyncService {
         }
 
         let count = self.contacts.upsert_batch(&batch).await?;
-        if payload.is_final && count > 0 {
-            let _ = self
-                .logs
-                .insert(
-                    LogLevel::Info,
-                    "wa_sync",
-                    &format!("تمت مزامنة {count} جهة اتصال/محادثة من واتساب"),
-                    None,
-                )
-                .await;
+        if payload.is_final {
+            let reported = if payload.total_contacts > 0 {
+                payload.total_contacts
+            } else {
+                count
+            };
+            if reported > 0 {
+                let _ = self
+                    .logs
+                    .insert(
+                        LogLevel::Info,
+                        "wa_sync",
+                        &format!("تمت مزامنة {reported} جهة اتصال/محادثة من واتساب"),
+                        None,
+                    )
+                    .await;
+            }
         }
         Ok(count)
     }

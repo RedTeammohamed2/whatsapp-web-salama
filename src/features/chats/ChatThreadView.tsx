@@ -81,7 +81,7 @@ export function ChatThreadView({
 
   // Keep latest messages scrolled into view on page 1.
   useEffect(() => {
-    if (messagePage === 1 && bottomRef.current) {
+    if (messagePage === 1 && typeof bottomRef.current?.scrollIntoView === 'function') {
       bottomRef.current.scrollIntoView({ behavior: 'smooth' });
     }
   }, [contact?.id, messages.length, messagePage]);

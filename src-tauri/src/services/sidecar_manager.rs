@@ -45,6 +45,8 @@ pub struct SyncedWaMessage {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ContactsSyncPayload {
     pub contacts: Vec<SyncedWaContact>,
+    #[serde(default)]
+    pub total_contacts: usize,
     pub is_final: bool,
 }
 

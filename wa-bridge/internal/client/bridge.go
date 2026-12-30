@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
@@ -23,11 +24,13 @@ type Emitter func(v any)
 
 // Bridge isolates the whatsmeow WhatsApp client behind simple thread-safe methods.
 type Bridge struct {
-	mu        sync.Mutex
-	client    *whatsmeow.Client
-	container *sqlstore.Container
-	emit      Emitter
-	ctx       context.Context
+	mu           sync.Mutex
+	client       *whatsmeow.Client
+	container    *sqlstore.Container
+	emit         Emitter
+	ctx          context.Context
+	syncMu       sync.Mutex
+	lastAutoSync time.Time
 }
 
 func NewBridge(emit Emitter) *Bridge {
@@ -194,7 +197,7 @@ func (b *Bridge) handleEvent(raw any) {
 				PushName: cli.Store.PushName,
 			}))
 			go func() {
-				_, _ = b.SyncContacts(ctx)
+				_, _ = b.SyncContactsAuto(ctx)
 			}()
 		}
 
@@ -203,7 +206,7 @@ func (b *Bridge) handleEvent(raw any) {
 		ctx := b.ctx
 		b.mu.Unlock()
 		go func() {
-			_, _ = b.SyncContacts(ctx)
+			_, _ = b.SyncContactsAuto(ctx)
 		}()
 
 	case *events.HistorySync:

@@ -102,11 +102,12 @@ fn spawn_background_workers(
                 }
                 SidecarEvent::ContactsSync(payload) => {
                     let is_final = payload.is_final;
+                    let total = payload.total_contacts;
                     match state_for_evt.sync_service.ingest_contacts(payload).await {
                         Ok(count) => {
-                            tracing::info!(synced_contacts = count, is_final, "ingested whatsapp contacts batch");
-                            let _ = app_for_evt.emit("chats:synced", count);
                             if is_final {
+                                tracing::info!(synced_contacts = total.max(count), "ingested whatsapp contacts sync");
+                                let _ = app_for_evt.emit("chats:synced", total.max(count));
                                 let _ = app_for_evt.emit("logs:updated", ());
                             }
                         }
@@ -119,14 +120,13 @@ fn spawn_background_workers(
                     let is_final = payload.is_final;
                     match state_for_evt.sync_service.ingest_history(payload).await {
                         Ok((contacts_count, msgs_count)) => {
-                            tracing::info!(
-                                synced_contacts = contacts_count,
-                                synced_messages = msgs_count,
-                                is_final,
-                                "ingested whatsapp history batch"
-                            );
-                            let _ = app_for_evt.emit("chats:synced", msgs_count);
                             if is_final {
+                                tracing::info!(
+                                    synced_contacts = contacts_count,
+                                    synced_messages = msgs_count,
+                                    "ingested whatsapp history sync"
+                                );
+                                let _ = app_for_evt.emit("chats:synced", msgs_count);
                                 let _ = app_for_evt.emit("logs:updated", ());
                             }
                         }

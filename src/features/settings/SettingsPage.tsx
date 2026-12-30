@@ -298,8 +298,12 @@ export function SettingsPage() {
           {providers.map(({ id, label }) => {
             const st = keysQuery.data?.find((k) => k.provider === id);
             return (
-              <div
+              <form
                 key={id}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleSaveKey(id);
+                }}
                 className="flex flex-col gap-2 rounded-lg border border-[var(--border-stroke)] bg-[var(--bg-subtle)] p-3 sm:flex-row sm:items-center"
               >
                 <div className="w-40 shrink-0">
@@ -313,6 +317,7 @@ export function SettingsPage() {
 
                 <input
                   type="password"
+                  autoComplete="new-password"
                   dir="ltr"
                   value={keyDrafts[id]}
                   onChange={(e) =>
@@ -323,8 +328,7 @@ export function SettingsPage() {
                 />
 
                 <button
-                  type="button"
-                  onClick={() => void handleSaveKey(id)}
+                  type="submit"
                   className="inline-flex cursor-pointer items-center justify-center gap-1 rounded-lg bg-[var(--accent-info)] px-3.5 py-1.5 text-xs font-semibold text-black hover:opacity-90"
                 >
                   <Key20Regular />
@@ -341,7 +345,7 @@ export function SettingsPage() {
                     <Delete20Regular />
                   </button>
                 )}
-              </div>
+              </form>
             );
           })}
         </div>

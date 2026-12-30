@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"strings"
+	"time"
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types"
@@ -81,6 +82,19 @@ func (b *Bridge) resolveDisplayName(ctx context.Context, cli *whatsmeow.Client, 
 		}
 	}
 	return ""
+}
+
+// SyncContactsAuto throttles back-to-back automatic sync triggers
+// (e.g. Connected immediately followed by OfflineSyncCompleted).
+func (b *Bridge) SyncContactsAuto(ctx context.Context) (int, error) {
+	b.syncMu.Lock()
+	if time.Since(b.lastAutoSync) < 15*time.Second {
+		b.syncMu.Unlock()
+		return 0, nil
+	}
+	b.lastAutoSync = time.Now()
+	b.syncMu.Unlock()
+	return b.SyncContacts(ctx)
 }
 
 // SyncContacts reads all known WhatsApp contacts (resolving LIDs -> phone numbers)
@@ -163,8 +177,9 @@ func (b *Bridge) SyncContacts(ctx context.Context) (int, error) {
 			end = len(all)
 		}
 		b.emit(protocol.NewEvent("event:contacts_sync", protocol.ContactsSyncEvent{
-			Contacts: all[i:end],
-			IsFinal:  end == len(all),
+			Contacts:      all[i:end],
+			TotalContacts: len(all),
+			IsFinal:       end == len(all),
 		}))
 	}
 
