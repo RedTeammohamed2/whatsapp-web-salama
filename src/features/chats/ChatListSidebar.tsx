@@ -1,6 +1,16 @@
-import { Search20Regular } from '@fluentui/react-icons';
+import {
+  ArrowSync20Regular,
+  People16Regular,
+  Search20Regular,
+  Settings16Regular,
+} from '@fluentui/react-icons';
 import { PaginationBar } from '../../components/PaginationBar';
-import type { ContactSummary, PaginatedResponse } from '../../types/api';
+import type {
+  ContactSummary,
+  PaginatedResponse,
+  WaConnectionStatus,
+  WaSyncStatus,
+} from '../../types/api';
 
 interface ChatListSidebarProps {
   data?: PaginatedResponse<ContactSummary>;
@@ -9,10 +19,17 @@ interface ChatListSidebarProps {
   onlyPending: boolean;
   selectedContactId: number | null;
   page: number;
+  waState: WaConnectionStatus['state'];
+  syncStatus?: WaSyncStatus;
+  syncingManual: boolean;
+  aiKeyMissing: boolean;
+  targetPhoneMissing: boolean;
   onSearchChange: (val: string) => void;
   onFilterChange: (onlyPending: boolean) => void;
   onSelectContact: (id: number) => void;
   onPageChange: (page: number) => void;
+  onSyncNow: () => void;
+  onOpenSettings: () => void;
 }
 
 function formatTime(unixSec: number): string {
@@ -36,11 +53,21 @@ export function ChatListSidebar({
   onlyPending,
   selectedContactId,
   page,
+  waState,
+  syncStatus,
+  syncingManual,
+  aiKeyMissing,
+  targetPhoneMissing,
   onSearchChange,
   onFilterChange,
   onSelectContact,
   onPageChange,
+  onSyncNow,
+  onOpenSettings,
 }: ChatListSidebarProps) {
+  const isConnected = waState === 'connected';
+  const isSyncing = syncingManual || syncStatus?.state === 'syncing';
+
   return (
     <section
       aria-label="قائمة الشاتات"
@@ -48,9 +75,58 @@ export function ChatListSidebar({
     >
       {/* Header */}
       <div className="px-4 pb-2 pt-4">
-        <h1 className="m-0 text-lg font-semibold text-[var(--text-primary)]">
-          الدردشات
-        </h1>
+        <div className="flex items-center justify-between gap-2">
+          <h1 className="m-0 text-lg font-semibold text-[var(--text-primary)]">
+            الدردشات
+          </h1>
+
+          <button
+            type="button"
+            disabled={!isConnected || isSyncing}
+            onClick={onSyncNow}
+            title={
+              isConnected
+                ? 'مزامنة جهات الاتصال والمحادثات من واتساب'
+                : 'اربط واتساب أولاً للمزامنة'
+            }
+            aria-label="مزامنة المحادثات"
+            className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-stroke)] bg-[var(--bg-subtle)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <ArrowSync20Regular className={isSyncing ? 'animate-spin' : ''} />
+            <span>{isSyncing ? 'جاري المزامنة...' : 'مزامنة'}</span>
+          </button>
+        </div>
+
+        {/* Contextual status strip */}
+        {!isConnected && (
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="mt-2.5 flex w-full cursor-pointer items-center justify-between rounded-lg border border-amber-500/30 bg-[var(--accent-warning-bg)] px-2.5 py-1.5 text-start text-[11px] font-medium text-[var(--accent-warning)] hover:opacity-90"
+          >
+            <span>
+              {waState === 'connecting'
+                ? 'جاري إعادة الاتصال بواتساب تلقائياً...'
+                : 'واتساب غير متصل — اضغط للربط'}
+            </span>
+            <Settings16Regular className="shrink-0" />
+          </button>
+        )}
+
+        {isConnected && (aiKeyMissing || targetPhoneMissing) && (
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="mt-2.5 flex w-full cursor-pointer items-center justify-between rounded-lg border border-[var(--accent-info)]/30 bg-[var(--accent-info-bg)] px-2.5 py-1.5 text-start text-[11px] font-medium text-[var(--accent-info)] hover:opacity-90"
+          >
+            <span>
+              {aiKeyMissing
+                ? 'أضف مفتاح API (Gemini/ChatGPT/DeepSeek) لتفعيل التلخيص'
+                : 'أضف رقم واتساب الهدف لاستلام الملخصات'}
+            </span>
+            <Settings16Regular className="shrink-0" />
+          </button>
+        )}
 
         {/* Search input */}
         <div className="relative mt-3">
@@ -100,10 +176,25 @@ export function ChatListSidebar({
         )}
 
         {!isLoading && (data?.items.length ?? 0) === 0 && (
-          <div className="px-4 py-10 text-center text-xs leading-relaxed text-[var(--text-muted)]">
-            {onlyPending
-              ? 'ممتاز! مفيش ردود منتظرة موافقتك حالياً.'
-              : 'لسه مفيش شاتات مسجلة. اربط واتساب من الإعدادات وهتظهر الرسائل هنا فوراً.'}
+          <div className="flex flex-col items-center gap-3 px-4 py-10 text-center text-xs leading-relaxed text-[var(--text-muted)]">
+            <span>
+              {onlyPending
+                ? 'ممتاز! مفيش ردود منتظرة موافقتك حالياً.'
+                : isConnected
+                  ? 'واتساب متصل! اضغط مزامنة لجلب جهات اتصالك أو أرسل/استقبل رسالة لتظهر هنا فوراً.'
+                  : 'لسه مفيش شاتات مسجلة. اربط واتساب من الإعدادات وهتتم المزامنة تلقائياً.'}
+            </span>
+            {!onlyPending && isConnected && (
+              <button
+                type="button"
+                disabled={isSyncing}
+                onClick={onSyncNow}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent-primary)] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-primary-hover)] disabled:opacity-50"
+              >
+                <ArrowSync20Regular className={isSyncing ? 'animate-spin' : ''} />
+                مزامنة المحادثات الآن
+              </button>
+            )}
           </div>
         )}
 
@@ -119,7 +210,11 @@ export function ChatListSidebar({
               }`}
             >
               <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--accent-info-bg)] text-sm font-semibold text-[var(--accent-info)]">
-                {avatarInitial(chat.displayName, chat.phoneE164)}
+                {chat.isGroup ? (
+                  <People16Regular />
+                ) : (
+                  avatarInitial(chat.displayName, chat.phoneE164)
+                )}
               </div>
 
               <div className="min-w-0 flex-1">

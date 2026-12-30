@@ -16,6 +16,7 @@ interface IconRailProps {
   activeNav: ActiveNav;
   theme: ThemeMode;
   waConnected: boolean;
+  pendingCount?: number;
   onSelectNav: (nav: ActiveNav) => void;
   onToggleTheme: () => void;
 }
@@ -56,6 +57,7 @@ export function IconRail({
   activeNav,
   theme,
   waConnected,
+  pendingCount = 0,
   onSelectNav,
   onToggleTheme,
 }: IconRailProps) {
@@ -98,6 +100,11 @@ export function IconRail({
                 <span className="absolute end-0 h-5 w-1 rounded-s bg-[var(--accent-primary)]" />
               )}
               <Icon />
+              {id === 'chats' && pendingCount > 0 && (
+                <span className="tabular-nums absolute -start-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--accent-primary)] px-1 text-[10px] font-bold text-white">
+                  {pendingCount > 99 ? '99+' : pendingCount}
+                </span>
+              )}
             </button>
           );
         })}

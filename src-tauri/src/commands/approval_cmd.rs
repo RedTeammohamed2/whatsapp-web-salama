@@ -79,3 +79,15 @@ pub async fn retry_failed_item(
 ) -> Result<ApprovalItemView, AppError> {
     state.approval_service.retry_failed(&app, id).await
 }
+
+#[tauri::command]
+pub async fn summarize_chat_now(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    contact_id: i64,
+) -> Result<ApprovalItemView, AppError> {
+    state
+        .approval_service
+        .summarize_contact_now(&app, contact_id)
+        .await
+}

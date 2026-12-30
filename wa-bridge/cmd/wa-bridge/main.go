@@ -28,7 +28,7 @@ func main() {
 	bridge := client.NewBridge(emit)
 
 	scanner := bufio.NewScanner(os.Stdin)
-	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
 
 	for scanner.Scan() {
 		line := scanner.Bytes()
@@ -72,6 +72,14 @@ func handleRequest(ctx context.Context, bridge *client.Bridge, emit func(any), r
 			return
 		}
 		emit(protocol.NewResultResponse(req.ID, map[string]bool{"ok": true}))
+
+	case "sync_contacts":
+		count, err := bridge.SyncContacts(ctx)
+		if err != nil {
+			emit(protocol.NewErrorResponse(req.ID, -32002, err.Error()))
+			return
+		}
+		emit(protocol.NewResultResponse(req.ID, protocol.SyncContactsResult{SyncedContacts: count}))
 
 	case "send_typing":
 		var p protocol.SendTypingParams

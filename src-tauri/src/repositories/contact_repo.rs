@@ -2,6 +2,15 @@ use crate::models::{AppError, Contact, ContactSummary, PageRequest, PaginatedRes
 use chrono::Utc;
 use sqlx::SqlitePool;
 
+#[derive(Debug, Clone)]
+pub struct UpsertContactInput {
+    pub jid: String,
+    pub phone_e164: String,
+    pub display_name: String,
+    pub is_group: bool,
+    pub last_message_at: i64,
+}
+
 #[derive(Clone)]
 pub struct ContactRepo {
     pool: SqlitePool,
@@ -26,6 +35,10 @@ impl ContactRepo {
             INSERT INTO contacts (jid, phone_e164, display_name, is_group, last_message_at, created_at)
             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
             ON CONFLICT(jid) DO UPDATE SET
+                phone_e164 = CASE
+                    WHEN excluded.phone_e164 != '' AND contacts.phone_e164 LIKE 'ID:%' THEN excluded.phone_e164
+                    ELSE contacts.phone_e164
+                END,
                 display_name = CASE
                     WHEN excluded.display_name != '' THEN excluded.display_name
                     ELSE contacts.display_name
@@ -45,6 +58,54 @@ impl ContactRepo {
         self.find_by_jid(jid)
             .await?
             .ok_or_else(|| AppError::NotFound("contact".to_string()))
+    }
+
+    /// Bulk-upserts synced WhatsApp contacts/conversations inside a single SQLite transaction.
+    pub async fn upsert_batch(&self, items: &[UpsertContactInput]) -> Result<usize, AppError> {
+        if items.is_empty() {
+            return Ok(0);
+        }
+        let now = Utc::now().timestamp();
+        let mut tx = self.pool.begin().await?;
+        for item in items {
+            sqlx::query(
+                r#"
+                INSERT INTO contacts (jid, phone_e164, display_name, is_group, last_message_at, created_at)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                ON CONFLICT(jid) DO UPDATE SET
+                    phone_e164 = CASE
+                        WHEN excluded.phone_e164 != '' AND contacts.phone_e164 LIKE 'ID:%' THEN excluded.phone_e164
+                        ELSE contacts.phone_e164
+                    END,
+                    display_name = CASE
+                        WHEN excluded.display_name != '' THEN excluded.display_name
+                        ELSE contacts.display_name
+                    END,
+                    last_message_at = MAX(contacts.last_message_at, excluded.last_message_at)
+                "#,
+            )
+            .bind(&item.jid)
+            .bind(&item.phone_e164)
+            .bind(&item.display_name)
+            .bind(if item.is_group { 1_i64 } else { 0_i64 })
+            .bind(item.last_message_at)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(items.len())
+    }
+
+    pub async fn touch_last_message(&self, contact_id: i64, timestamp: i64) -> Result<(), AppError> {
+        sqlx::query(
+            "UPDATE contacts SET last_message_at = MAX(last_message_at, ?2) WHERE id = ?1",
+        )
+        .bind(contact_id)
+        .bind(timestamp)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     pub async fn find_by_jid(&self, jid: &str) -> Result<Option<Contact>, AppError> {
@@ -69,6 +130,39 @@ impl ContactRepo {
                    custom_prompt_id, last_message_at, created_at
             FROM contacts
             WHERE id = ?1
+            "#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row)
+    }
+
+    pub async fn get_summary_by_id(&self, id: i64) -> Result<Option<ContactSummary>, AppError> {
+        let row = sqlx::query_as::<_, ContactSummary>(
+            r#"
+            SELECT
+                c.id,
+                c.jid,
+                c.phone_e164,
+                c.display_name,
+                c.is_group,
+                c.filter_mode,
+                c.custom_prompt_id,
+                c.last_message_at,
+                COALESCE(
+                    (SELECT m.body FROM messages m
+                     WHERE m.contact_id = c.id
+                     ORDER BY m.timestamp DESC, m.id DESC LIMIT 1),
+                    ''
+                ) AS last_message_preview,
+                COALESCE(
+                    (SELECT COUNT(*) FROM approval_items a
+                     WHERE a.contact_id = c.id AND a.status = 'PENDING'),
+                    0
+                ) AS pending_count
+            FROM contacts c
+            WHERE c.id = ?1
             "#,
         )
         .bind(id)
@@ -159,7 +253,13 @@ impl ContactRepo {
                     SELECT 1 FROM approval_items a
                     WHERE a.contact_id = c.id AND a.status = 'PENDING'
               ))
-            ORDER BY pending_count DESC, c.last_message_at DESC, c.id DESC
+            ORDER BY
+                pending_count DESC,
+                CASE WHEN c.last_message_at > 0 THEN 1 ELSE 0 END DESC,
+                c.last_message_at DESC,
+                CASE WHEN c.display_name != '' THEN 0 ELSE 1 END ASC,
+                c.display_name COLLATE NOCASE ASC,
+                c.id DESC
             LIMIT ?3 OFFSET ?4
             "#,
         )

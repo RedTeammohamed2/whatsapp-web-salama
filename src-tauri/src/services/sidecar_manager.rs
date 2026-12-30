@@ -1,4 +1,5 @@
-use crate::models::{AppError, WaConnectionStatus};
+use crate::models::{AppError, WaConnectionStatus, WaSyncStatus};
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -22,12 +23,56 @@ pub struct IncomingWaMessage {
     pub timestamp: i64,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct SyncedWaContact {
+    pub jid: String,
+    pub display_name: String,
+    pub is_group: bool,
+    pub last_message_at: i64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct SyncedWaMessage {
+    pub wa_msg_id: String,
+    pub chat_jid: String,
+    pub display_name: String,
+    pub is_group: bool,
+    pub from_me: bool,
+    pub text: String,
+    pub timestamp: i64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ContactsSyncPayload {
+    pub contacts: Vec<SyncedWaContact>,
+    pub is_final: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct HistorySyncPayload {
+    pub conversations: Vec<SyncedWaContact>,
+    pub messages: Vec<SyncedWaMessage>,
+    pub is_final: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct SyncStatusPayload {
+    pub state: String,
+    #[serde(default)]
+    pub synced_chats: i64,
+    #[serde(default)]
+    pub synced_messages: i64,
+}
+
 #[derive(Debug, Clone)]
 pub enum SidecarEvent {
     QrCode { qr_data: String, expires_in_sec: i64 },
     Connected { self_jid: String, push_name: String },
     Disconnected { reason: String },
     IncomingMessage(IncomingWaMessage),
+    ContactsSync(ContactsSyncPayload),
+    HistorySync(HistorySyncPayload),
+    SyncStatus(WaSyncStatus),
     Error(String),
 }
 
@@ -41,20 +86,29 @@ pub struct SidecarManager {
     stdin: Arc<Mutex<Option<ChildStdin>>>,
     pending: Arc<Mutex<PendingMap>>,
     status: Arc<RwLock<WaConnectionStatus>>,
+    sync_status: Arc<RwLock<WaSyncStatus>>,
     events_tx: broadcast::Sender<SidecarEvent>,
 }
 
 impl SidecarManager {
     pub fn new(binary_path: PathBuf, session_db_path: PathBuf) -> Self {
-        let (events_tx, _) = broadcast::channel(256);
+        let (events_tx, _) = broadcast::channel(512);
         Self {
             session_db_path,
             binary_path,
             stdin: Arc::new(Mutex::new(None)),
             pending: Arc::new(Mutex::new(PendingMap::new())),
             status: Arc::new(RwLock::new(WaConnectionStatus::default())),
+            sync_status: Arc::new(RwLock::new(WaSyncStatus::default())),
             events_tx,
         }
+    }
+
+    pub fn has_saved_session(&self) -> bool {
+        self.session_db_path
+            .metadata()
+            .map(|m| m.len() > 0)
+            .unwrap_or(false)
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<SidecarEvent> {
@@ -63,6 +117,10 @@ impl SidecarManager {
 
     pub async fn get_status(&self) -> WaConnectionStatus {
         self.status.read().await.clone()
+    }
+
+    pub async fn get_sync_status(&self) -> WaSyncStatus {
+        self.sync_status.read().await.clone()
     }
 
     async fn ensure_spawned(&self) -> Result<(), AppError> {
@@ -80,7 +138,7 @@ impl SidecarManager {
         let mut cmd = Command::new(&self.binary_path);
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
 
         #[cfg(windows)]
         {
@@ -101,15 +159,27 @@ impl SidecarManager {
             .take()
             .ok_or_else(|| AppError::Sidecar("تعذّر فتح stdout".to_string()))?;
 
+        if let Some(stderr) = child.stderr.take() {
+            tokio::spawn(async move {
+                let mut err_lines = BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = err_lines.next_line().await {
+                    if !line.trim().is_empty() {
+                        tracing::warn!(stderr = %line, "wa-bridge stderr");
+                    }
+                }
+            });
+        }
+
         *guard = Some(stdin);
 
         let pending = self.pending.clone();
         let status = self.status.clone();
+        let sync_status = self.sync_status.clone();
         let stdin_ref = self.stdin.clone();
         let events_tx = self.events_tx.clone();
 
         tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
+            let mut lines = BufReader::with_capacity(256 * 1024, stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 if line.trim().is_empty() {
                     continue;
@@ -137,7 +207,7 @@ impl SidecarManager {
 
                 if let Some(method) = val.get("method").and_then(Value::as_str) {
                     let params = val.get("params").cloned().unwrap_or(Value::Null);
-                    Self::dispatch_event(method, params, &status, &events_tx).await;
+                    Self::dispatch_event(method, params, &status, &sync_status, &events_tx).await;
                 }
             }
 
@@ -164,6 +234,7 @@ impl SidecarManager {
         method: &str,
         params: Value,
         status: &Arc<RwLock<WaConnectionStatus>>,
+        sync_status: &Arc<RwLock<WaSyncStatus>>,
         events_tx: &broadcast::Sender<SidecarEvent>,
     ) {
         match method {
@@ -227,6 +298,35 @@ impl SidecarManager {
                     let _ = events_tx.send(SidecarEvent::IncomingMessage(msg));
                 }
             }
+            "event:contacts_sync" => {
+                if let Ok(payload) = serde_json::from_value::<ContactsSyncPayload>(params) {
+                    let _ = events_tx.send(SidecarEvent::ContactsSync(payload));
+                }
+            }
+            "event:history_sync" => {
+                if let Ok(payload) = serde_json::from_value::<HistorySyncPayload>(params) {
+                    let _ = events_tx.send(SidecarEvent::HistorySync(payload));
+                }
+            }
+            "event:sync_status" => {
+                if let Ok(payload) = serde_json::from_value::<SyncStatusPayload>(params) {
+                    let next = {
+                        let mut st = sync_status.write().await;
+                        st.state = payload.state;
+                        if payload.synced_chats > 0 {
+                            st.synced_chats = st.synced_chats.max(payload.synced_chats);
+                        }
+                        if payload.synced_messages > 0 {
+                            st.synced_messages += payload.synced_messages;
+                        }
+                        if st.state == "synced" {
+                            st.last_synced_at = Some(Utc::now().timestamp());
+                        }
+                        st.clone()
+                    };
+                    let _ = events_tx.send(SidecarEvent::SyncStatus(next));
+                }
+            }
             "event:error" => {
                 let message = params
                     .get("message")
@@ -288,6 +388,14 @@ impl SidecarManager {
         self.call("connect", json!({ "session_db_path": path_str }))
             .await
             .map(|_| ())
+    }
+
+    pub async fn sync_contacts(&self) -> Result<i64, AppError> {
+        let res = self.call("sync_contacts", json!({})).await?;
+        Ok(res
+            .get("synced_contacts")
+            .and_then(Value::as_i64)
+            .unwrap_or(0))
     }
 
     pub async fn disconnect(&self) -> Result<(), AppError> {

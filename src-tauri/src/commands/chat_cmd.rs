@@ -1,4 +1,6 @@
-use crate::models::{AppError, ChatMessage, ContactSummary, FilterMode, PageRequest, PaginatedResponse};
+use crate::models::{
+    AppError, ChatMessage, ContactSummary, FilterMode, PageRequest, PaginatedResponse,
+};
 use crate::services::OutboundRateLimiter;
 use crate::AppState;
 use chrono::Utc;
@@ -16,6 +18,18 @@ pub async fn list_chats(
         .approval_service
         .contacts
         .list_paginated(page_req, search.as_deref(), only_pending)
+        .await
+}
+
+#[tauri::command]
+pub async fn get_contact(
+    state: State<'_, AppState>,
+    contact_id: i64,
+) -> Result<Option<ContactSummary>, AppError> {
+    state
+        .approval_service
+        .contacts
+        .get_summary_by_id(contact_id)
         .await
 }
 
@@ -62,6 +76,11 @@ pub async fn send_manual_message(
         .insert_message(&wa_msg_id, contact.id, "OUT", trimmed, None, now)
         .await?
         .unwrap_or(0);
+    let _ = state
+        .approval_service
+        .contacts
+        .touch_last_message(contact.id, now)
+        .await;
 
     let msg = ChatMessage {
         id: msg_id,

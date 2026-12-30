@@ -135,3 +135,15 @@ export interface PromptTestResult {
   suggestedReply: string;
   intent: string;
 }
+
+export interface WaSyncStatus {
+  state: 'idle' | 'syncing' | 'synced';
+  syncedChats: number;
+  syncedMessages: number;
+  lastSyncedAt: number | null;
+}
+
+export interface SystemNotice {
+  level: 'info' | 'warning' | 'error';
+  message: string;
+}

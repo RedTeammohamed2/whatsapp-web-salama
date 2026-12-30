@@ -50,6 +50,10 @@ type SendMessageResult struct {
 	WaMsgID string `json:"wa_msg_id"`
 }
 
+type SyncContactsResult struct {
+	SyncedContacts int `json:"synced_contacts"`
+}
+
 type QRCodeEvent struct {
 	QRData       string `json:"qr_data"`
 	ExpiresInSec int    `json:"expires_in_sec"`
@@ -73,6 +77,40 @@ type IncomingMessageEvent struct {
 	Text        string  `json:"text"`
 	QuotedMsgID *string `json:"quoted_msg_id,omitempty"`
 	Timestamp   int64   `json:"timestamp"`
+}
+
+type SyncedContact struct {
+	JID           string `json:"jid"`
+	DisplayName   string `json:"display_name"`
+	IsGroup       bool   `json:"is_group"`
+	LastMessageAt int64  `json:"last_message_at"`
+}
+
+type SyncedMessage struct {
+	WaMsgID     string `json:"wa_msg_id"`
+	ChatJID     string `json:"chat_jid"`
+	DisplayName string `json:"display_name"`
+	IsGroup     bool   `json:"is_group"`
+	FromMe      bool   `json:"from_me"`
+	Text        string `json:"text"`
+	Timestamp   int64  `json:"timestamp"`
+}
+
+type ContactsSyncEvent struct {
+	Contacts []SyncedContact `json:"contacts"`
+	IsFinal  bool            `json:"is_final"`
+}
+
+type HistorySyncEvent struct {
+	Conversations []SyncedContact `json:"conversations"`
+	Messages      []SyncedMessage `json:"messages"`
+	IsFinal       bool            `json:"is_final"`
+}
+
+type SyncStatusEvent struct {
+	State          string `json:"state"`
+	SyncedChats    int    `json:"synced_chats"`
+	SyncedMessages int    `json:"synced_messages"`
 }
 
 type ErrorEvent struct {

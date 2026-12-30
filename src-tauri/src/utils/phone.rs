@@ -29,7 +29,7 @@ pub fn normalize_e164(raw: &str) -> Result<String, AppError> {
 }
 
 /// Converts a WhatsApp user JID (e.g. `201012345678@s.whatsapp.net` or `201012345678:1@s.whatsapp.net`) into E.164.
-/// Returns `None` for groups (`@g.us`), broadcasts, or newsletters.
+/// Returns `None` for groups (`@g.us`), LIDs, broadcasts, or newsletters.
 pub fn jid_to_e164(jid: &str) -> Option<String> {
     let (user_part, server) = jid.split_once('@')?;
     if server != "s.whatsapp.net" {
@@ -40,6 +40,24 @@ pub fn jid_to_e164(jid: &str) -> Option<String> {
         return None;
     }
     normalize_e164(&format!("+{phone_part}")).ok()
+}
+
+/// Derives a storable display identifier for any supported WhatsApp chat JID
+/// (`@s.whatsapp.net`, `@g.us`, or unresolved `@lid`), returning `None` only for
+/// broadcasts/newsletters/invalid JIDs.
+pub fn jid_to_contact_identifier(jid: &str) -> Option<String> {
+    if let Some(e164) = jid_to_e164(jid) {
+        return Some(e164);
+    }
+    let (user_part, server) = jid.split_once('@')?;
+    if user_part.trim().is_empty() {
+        return None;
+    }
+    match server {
+        "g.us" => Some("مجموعة واتساب".to_string()),
+        "lid" | "hosted.lid" => Some(format!("ID:{user_part}")),
+        _ => None,
+    }
 }
 
 /// Converts an E.164 phone number to a standard WhatsApp user JID.
@@ -78,5 +96,23 @@ mod tests {
             e164_to_jid("+201012345678").unwrap(),
             "201012345678@s.whatsapp.net"
         );
+    }
+
+    #[test]
+    fn test_jid_to_contact_identifier_supports_groups_and_lids() {
+        assert_eq!(
+            jid_to_contact_identifier("201012345678@s.whatsapp.net").as_deref(),
+            Some("+201012345678")
+        );
+        assert_eq!(
+            jid_to_contact_identifier("120363000@g.us").as_deref(),
+            Some("مجموعة واتساب")
+        );
+        assert_eq!(
+            jid_to_contact_identifier("130752343740499@lid").as_deref(),
+            Some("ID:130752343740499")
+        );
+        assert_eq!(jid_to_contact_identifier("status@broadcast"), None);
+        assert_eq!(jid_to_contact_identifier("123@newsletter"), None);
     }
 }

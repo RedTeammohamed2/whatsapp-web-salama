@@ -320,3 +320,30 @@ pub struct PromptTestResult {
     pub suggested_reply: String,
     pub intent: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaSyncStatus {
+    pub state: String,
+    pub synced_chats: i64,
+    pub synced_messages: i64,
+    pub last_synced_at: Option<i64>,
+}
+
+impl Default for WaSyncStatus {
+    fn default() -> Self {
+        Self {
+            state: "idle".to_string(),
+            synced_chats: 0,
+            synced_messages: 0,
+            last_synced_at: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemNotice {
+    pub level: String,
+    pub message: String,
+}

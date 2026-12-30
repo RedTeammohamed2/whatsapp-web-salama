@@ -20,7 +20,21 @@ export default function App() {
   const waStatusQuery = useQuery({
     queryKey: ['wa-status'],
     queryFn: tauriApi.waGetStatus,
-    refetchInterval: 10_000,
+    refetchInterval: 5_000,
+  });
+  const syncStatusQuery = useQuery({
+    queryKey: ['wa-sync-status'],
+    queryFn: tauriApi.waGetSyncStatus,
+    refetchInterval: 5_000,
+  });
+  const keysQuery = useQuery({
+    queryKey: ['api-keys'],
+    queryFn: tauriApi.getAiApiKeyStatus,
+  });
+  const pendingApprovalsQuery = useQuery({
+    queryKey: ['pending-count'],
+    queryFn: () => tauriApi.listApprovals({ page: 1, pageSize: 1 }, 'PENDING'),
+    refetchInterval: 15_000,
   });
 
   useEffect(() => {
@@ -37,18 +51,33 @@ export default function App() {
     }
   };
 
+  const activeProvider = settingsQuery.data?.aiProvider ?? 'gemini';
+  const activeKeyConfigured =
+    keysQuery.data?.find((k) => k.provider === activeProvider)?.configured ?? true;
+
   return (
     <div className="flex h-full w-full overflow-hidden bg-[var(--bg-mica)] text-[var(--text-primary)]">
       <IconRail
         activeNav={activeNav}
         theme={theme}
         waConnected={waStatusQuery.data?.state === 'connected'}
+        pendingCount={pendingApprovalsQuery.data?.totalItems ?? 0}
         onSelectNav={setActiveNav}
         onToggleTheme={handleToggleTheme}
       />
 
       {activeNav === 'chats' && (
-        <ChatsPage confirmBeforeSend={settingsQuery.data?.confirmBeforeSend ?? true} />
+        <ChatsPage
+          confirmBeforeSend={settingsQuery.data?.confirmBeforeSend ?? true}
+          waState={waStatusQuery.data?.state ?? 'disconnected'}
+          syncStatus={syncStatusQuery.data}
+          aiKeyMissing={!activeKeyConfigured}
+          targetPhoneMissing={
+            settingsQuery.isSuccess &&
+            !(settingsQuery.data?.targetSummaryPhone ?? '').trim()
+          }
+          onOpenSettings={() => setActiveNav('settings')}
+        />
       )}
       {activeNav === 'prompts' && <PromptsPage />}
       {activeNav === 'settings' && <SettingsPage />}

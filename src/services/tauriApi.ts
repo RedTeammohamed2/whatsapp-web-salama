@@ -15,6 +15,7 @@ import type {
   SavePromptRequest,
   SystemPrompt,
   WaConnectionStatus,
+  WaSyncStatus,
 } from '../types/api';
 
 export interface TauriApiError {
@@ -32,11 +33,13 @@ export function extractErrorMessage(err: unknown): string {
 }
 
 export const tauriApi = {
-  // WhatsApp connection
+  // WhatsApp connection & sync
   waConnect: () => invoke<void>('wa_connect'),
   waDisconnect: () => invoke<void>('wa_disconnect'),
   waLogout: () => invoke<void>('wa_logout'),
   waGetStatus: () => invoke<WaConnectionStatus>('wa_get_status'),
+  waGetSyncStatus: () => invoke<WaSyncStatus>('wa_get_sync_status'),
+  waSyncNow: () => invoke<number>('wa_sync_now'),
 
   // Approvals (Instinct-style hybrid approval)
   listApprovals: (pageReq: PageRequest, status?: string, search?: string) =>
@@ -61,6 +64,8 @@ export const tauriApi = {
     }),
   retryFailedItem: (id: number) =>
     invoke<ApprovalItemView>('retry_failed_item', { id }),
+  summarizeChatNow: (contactId: number) =>
+    invoke<ApprovalItemView>('summarize_chat_now', { contactId }),
 
   // Chats
   listChats: (pageReq: PageRequest, search?: string, onlyPending = false) =>
@@ -69,6 +74,8 @@ export const tauriApi = {
       search: search ?? null,
       onlyPending,
     }),
+  getContact: (contactId: number) =>
+    invoke<ContactSummary | null>('get_contact', { contactId }),
   listChatMessages: (contactId: number, pageReq: PageRequest) =>
     invoke<PaginatedResponse<ChatMessage>>('list_chat_messages', {
       contactId,

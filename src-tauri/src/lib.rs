@@ -11,18 +11,19 @@ use repositories::{
 use services::filter_service::{evaluate_message, FilterDecision, IncomingFilterInput};
 use services::{
     AiOrchestratorService, ApprovalService, DebounceService, DebouncedBatch, OutboundRateLimiter,
-    SecretsService, SidecarEvent, SidecarManager,
+    SecretsService, SidecarEvent, SidecarManager, SyncService,
 };
 use std::path::PathBuf;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{Emitter, Manager, WindowEvent};
 use tokio::sync::mpsc;
-use utils::jid_to_e164;
+use utils::jid_to_contact_identifier;
 
 #[derive(Clone)]
 pub struct AppState {
     pub approval_service: ApprovalService,
+    pub sync_service: SyncService,
     pub sidecar: SidecarManager,
     pub secrets: SecretsService,
     pub debounce: DebounceService,
@@ -63,21 +64,29 @@ fn resolve_sidecar_binary(app: &tauri::App) -> PathBuf {
     PathBuf::from("binaries").join(exe_names[0])
 }
 
-fn spawn_background_workers(app_handle: tauri::AppHandle, state: AppState, mut rx: mpsc::Receiver<DebouncedBatch>) {
+fn spawn_background_workers(
+    app_handle: tauri::AppHandle,
+    state: AppState,
+    mut rx: mpsc::Receiver<DebouncedBatch>,
+) {
     // Worker 1: Processes debounced customer message batches through AI + summary forward.
     let approval_svc = state.approval_service.clone();
     let app_for_batch = app_handle.clone();
     tauri::async_runtime::spawn(async move {
         while let Some(batch) = rx.recv().await {
-            if let Err(err) = approval_svc.process_debounced_batch(&app_for_batch, batch).await {
+            if let Err(err) = approval_svc
+                .process_debounced_batch(&app_for_batch, batch)
+                .await
+            {
                 tracing::error!(error = %err, "failed to process debounced batch");
             }
         }
     });
 
-    // Worker 2: Consumes isolated Go sidecar events (QR, status, incoming WhatsApp messages).
+    // Worker 2: Consumes isolated Go sidecar events (QR, status, history/contacts sync, live messages).
     let mut events_rx = state.sidecar.subscribe();
     let state_for_evt = state.clone();
+    let app_for_evt = app_handle.clone();
     tauri::async_runtime::spawn(async move {
         while let Ok(evt) = events_rx.recv().await {
             match evt {
@@ -85,7 +94,46 @@ fn spawn_background_workers(app_handle: tauri::AppHandle, state: AppState, mut r
                 | SidecarEvent::Connected { .. }
                 | SidecarEvent::Disconnected { .. } => {
                     let status = state_for_evt.sidecar.get_status().await;
-                    let _ = app_handle.emit("wa:status", &status);
+                    tracing::info!(wa_state = %status.state, "whatsapp connection state changed");
+                    let _ = app_for_evt.emit("wa:status", &status);
+                }
+                SidecarEvent::SyncStatus(sync_st) => {
+                    let _ = app_for_evt.emit("wa:sync", &sync_st);
+                }
+                SidecarEvent::ContactsSync(payload) => {
+                    let is_final = payload.is_final;
+                    match state_for_evt.sync_service.ingest_contacts(payload).await {
+                        Ok(count) => {
+                            tracing::info!(synced_contacts = count, is_final, "ingested whatsapp contacts batch");
+                            let _ = app_for_evt.emit("chats:synced", count);
+                            if is_final {
+                                let _ = app_for_evt.emit("logs:updated", ());
+                            }
+                        }
+                        Err(err) => {
+                            tracing::error!(error = %err, "failed to ingest contacts sync");
+                        }
+                    }
+                }
+                SidecarEvent::HistorySync(payload) => {
+                    let is_final = payload.is_final;
+                    match state_for_evt.sync_service.ingest_history(payload).await {
+                        Ok((contacts_count, msgs_count)) => {
+                            tracing::info!(
+                                synced_contacts = contacts_count,
+                                synced_messages = msgs_count,
+                                is_final,
+                                "ingested whatsapp history batch"
+                            );
+                            let _ = app_for_evt.emit("chats:synced", msgs_count);
+                            if is_final {
+                                let _ = app_for_evt.emit("logs:updated", ());
+                            }
+                        }
+                        Err(err) => {
+                            tracing::error!(error = %err, "failed to ingest history sync");
+                        }
+                    }
                 }
                 SidecarEvent::Error(msg) => {
                     tracing::warn!(sidecar_error = %msg, "wa-bridge error event");
@@ -95,10 +143,12 @@ fn spawn_background_workers(app_handle: tauri::AppHandle, state: AppState, mut r
                         .insert(models::LogLevel::Error, "wa_bridge", &msg, None)
                         .await;
                     let status = state_for_evt.sidecar.get_status().await;
-                    let _ = app_handle.emit("wa:status", &status);
+                    let _ = app_for_evt.emit("wa:status", &status);
+                    let _ = app_for_evt.emit("logs:updated", ());
                 }
                 SidecarEvent::IncomingMessage(msg) => {
-                    let Ok(settings) = state_for_evt.approval_service.settings.get_all().await else {
+                    let Ok(settings) = state_for_evt.approval_service.settings.get_all().await
+                    else {
                         continue;
                     };
 
@@ -114,7 +164,7 @@ fn spawn_background_workers(app_handle: tauri::AppHandle, state: AppState, mut r
                         .map(|c| c.filter_mode.as_str())
                         .unwrap_or("DEFAULT");
 
-                    match evaluate_message(
+                    let decision = evaluate_message(
                         &IncomingFilterInput {
                             sender_jid: &msg.sender_jid,
                             is_group: msg.is_group,
@@ -123,71 +173,96 @@ fn spawn_background_workers(app_handle: tauri::AppHandle, state: AppState, mut r
                             contact_filter_mode: filter_mode,
                         },
                         &settings,
-                    ) {
-                        FilterDecision::Ignore => continue,
-                        FilterDecision::OwnerCommand => {
-                            let _ = state_for_evt
-                                .approval_service
-                                .handle_owner_whatsapp_command(
-                                    &app_handle,
-                                    &msg.text,
-                                    msg.quoted_msg_id.as_deref(),
-                                )
-                                .await;
-                        }
-                        FilterDecision::ProcessCustomer => {
-                            let Some(phone_e164) = jid_to_e164(&msg.sender_jid) else {
-                                continue;
-                            };
-                            let Ok(contact) = state_for_evt
-                                .approval_service
-                                .contacts
-                                .upsert_contact(
-                                    &msg.sender_jid,
-                                    &phone_e164,
-                                    &msg.sender_name,
-                                    msg.is_group,
-                                    msg.timestamp,
-                                )
-                                .await
-                            else {
-                                continue;
-                            };
+                    );
 
-                            let Ok(Some(db_msg_id)) = state_for_evt
-                                .approval_service
-                                .messages
-                                .insert_message(
-                                    &msg.wa_msg_id,
-                                    contact.id,
-                                    "IN",
-                                    &msg.text,
-                                    None,
-                                    msg.timestamp,
-                                )
-                                .await
-                            else {
+                    // 1. Handle Owner Quick-Reply command (or ignore self-summary echo) first.
+                    if decision == FilterDecision::OwnerCommand {
+                        if let Ok(consumed) = state_for_evt
+                            .approval_service
+                            .handle_owner_whatsapp_command(
+                                &app_for_evt,
+                                &msg.wa_msg_id,
+                                &msg.text,
+                                msg.quoted_msg_id.as_deref(),
+                            )
+                            .await
+                        {
+                            if consumed {
                                 continue;
-                            };
-
-                            let _ = app_handle.emit("message:received", &contact.id);
-                            state_for_evt
-                                .debounce
-                                .enqueue(
-                                    contact.id,
-                                    contact.jid,
-                                    contact.display_name,
-                                    db_msg_id,
-                                    msg.text,
-                                    settings.debounce_window_secs,
-                                )
-                                .await;
+                            }
                         }
+                    }
+
+                    // 2. Always persist valid chat messages (both IN & OUT from phone/desktop)
+                    //    so the WhatsApp-native chat list & timeline stay 100% synchronized.
+                    let Some(phone_id) = jid_to_contact_identifier(&msg.sender_jid) else {
+                        continue;
+                    };
+
+                    let Ok(contact) = state_for_evt
+                        .approval_service
+                        .contacts
+                        .upsert_contact(
+                            &msg.sender_jid,
+                            &phone_id,
+                            &msg.sender_name,
+                            msg.is_group,
+                            msg.timestamp,
+                        )
+                        .await
+                    else {
+                        continue;
+                    };
+
+                    let direction = if msg.from_me { "OUT" } else { "IN" };
+                    let Ok(Some(db_msg_id)) = state_for_evt
+                        .approval_service
+                        .messages
+                        .insert_message(
+                            &msg.wa_msg_id,
+                            contact.id,
+                            direction,
+                            &msg.text,
+                            None,
+                            msg.timestamp,
+                        )
+                        .await
+                    else {
+                        continue;
+                    };
+
+                    let _ = app_for_evt.emit("message:received", &contact.id);
+
+                    // 3. Only trigger AI Debounce + Summary + Approval when FilterDecision allows it.
+                    if decision == FilterDecision::ProcessCustomer {
+                        state_for_evt
+                            .debounce
+                            .enqueue(
+                                contact.id,
+                                contact.jid,
+                                contact.display_name,
+                                db_msg_id,
+                                msg.text,
+                                settings.debounce_window_secs,
+                            )
+                            .await;
                     }
                 }
             }
         }
     });
+
+    // Worker 3: Auto-reconnect & auto-sync on startup when a saved WhatsApp session already exists.
+    if state.sidecar.has_saved_session() {
+        let sidecar = state.sidecar.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+            tracing::info!("saved whatsapp session detected; auto-connecting...");
+            if let Err(err) = sidecar.connect().await {
+                tracing::warn!(error = %err, "auto-connect on startup failed");
+            }
+        });
+    }
 }
 
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
@@ -234,7 +309,8 @@ pub fn run() {
                 .app_data_dir()
                 .unwrap_or_else(|_| PathBuf::from("."));
             let _ = std::fs::create_dir_all(&data_dir);
-            let log_guard = std::sync::Arc::new(config::logging::init_tracing(&data_dir.join("logs")));
+            let log_guard =
+                std::sync::Arc::new(config::logging::init_tracing(&data_dir.join("logs")));
 
             let app_db_path = data_dir.join("salama_wa.db");
             let session_db_path = data_dir.join("wa_session.db");
@@ -246,19 +322,29 @@ pub fn run() {
             let pool = tauri::async_runtime::block_on(init_db_pool(&db_url))
                 .expect("failed to initialize SQLite database");
 
+            let contacts_repo = ContactRepo::new(pool.clone());
+            let messages_repo = MessageRepo::new(pool.clone());
+            let logs_repo = AuditLogRepo::new(pool.clone());
+
             let secrets = SecretsService::new();
             let ai = AiOrchestratorService::new(secrets.clone());
             let sidecar_bin = resolve_sidecar_binary(app);
             let sidecar = SidecarManager::new(sidecar_bin, session_db_path);
             let rate_limiter = OutboundRateLimiter::default();
 
+            let sync_service = SyncService::new(
+                contacts_repo.clone(),
+                messages_repo.clone(),
+                logs_repo.clone(),
+            );
+
             let approval_service = ApprovalService {
-                contacts: ContactRepo::new(pool.clone()),
-                messages: MessageRepo::new(pool.clone()),
+                contacts: contacts_repo,
+                messages: messages_repo,
                 approvals: ApprovalRepo::new(pool.clone()),
                 prompts: PromptRepo::new(pool.clone()),
-                settings: SettingsRepo::new(pool.clone()),
-                logs: AuditLogRepo::new(pool),
+                settings: SettingsRepo::new(pool),
+                logs: logs_repo,
                 ai,
                 sidecar: sidecar.clone(),
                 rate_limiter,
@@ -269,6 +355,7 @@ pub fn run() {
 
             let state = AppState {
                 approval_service,
+                sync_service,
                 sidecar,
                 secrets,
                 debounce,
@@ -279,6 +366,7 @@ pub fn run() {
             app.manage(state);
 
             let _ = setup_tray(app);
+            tracing::info!("Salama WA backend initialized");
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -292,6 +380,8 @@ pub fn run() {
             commands::connection_cmd::wa_disconnect,
             commands::connection_cmd::wa_logout,
             commands::connection_cmd::wa_get_status,
+            commands::connection_cmd::wa_get_sync_status,
+            commands::connection_cmd::wa_sync_now,
             commands::approval_cmd::list_approvals,
             commands::approval_cmd::list_contact_approvals,
             commands::approval_cmd::approve_item,
@@ -299,7 +389,9 @@ pub fn run() {
             commands::approval_cmd::clarify_item,
             commands::approval_cmd::regenerate_draft,
             commands::approval_cmd::retry_failed_item,
+            commands::approval_cmd::summarize_chat_now,
             commands::chat_cmd::list_chats,
+            commands::chat_cmd::get_contact,
             commands::chat_cmd::list_chat_messages,
             commands::chat_cmd::send_manual_message,
             commands::chat_cmd::update_contact_filter,

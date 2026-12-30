@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Key20Regular, Save20Regular, ShieldCheckmark20Regular } from '@fluentui/react-icons';
+import { Delete20Regular, Key20Regular, Save20Regular, ShieldCheckmark20Regular } from '@fluentui/react-icons';
 import { WhatsAppQrPanel } from './WhatsAppQrPanel';
 import { settingsSchema } from './settingsSchema';
 import { extractErrorMessage, tauriApi } from '../../services/tauriApi';
-import { showToast } from '../../components/FluentAlert';
+import { confirmDanger, showToast } from '../../components/FluentAlert';
 import { useUiStore } from '../../store/uiStore';
 import type { AiProviderKind, AppSettings } from '../../types/api';
 
@@ -93,6 +93,22 @@ export function SettingsPage() {
       setKeyDrafts((prev) => ({ ...prev, [provider]: '' }));
       void queryClient.invalidateQueries({ queryKey: ['api-keys'] });
       showToast('success', 'تم حفظ المفتاح بأمان داخل خزنة ويندوز');
+    } catch (err) {
+      showToast('error', extractErrorMessage(err));
+    }
+  };
+
+  const handleDeleteKey = async (provider: AiProviderKind, label: string) => {
+    const ok = await confirmDanger(
+      `حذف مفتاح ${label}؟`,
+      'سيتم مسح المفتاح من Windows Credential Manager.',
+      'حذف المفتاح'
+    );
+    if (!ok) return;
+    try {
+      await tauriApi.deleteAiApiKey(provider);
+      void queryClient.invalidateQueries({ queryKey: ['api-keys'] });
+      showToast('info', 'تم حذف المفتاح');
     } catch (err) {
       showToast('error', extractErrorMessage(err));
     }
@@ -192,6 +208,48 @@ export function SettingsPage() {
                 <option value="whitelist_only">مراقبة القائمة المسموحة فقط</option>
               </select>
             </label>
+
+            <label className="flex flex-col gap-1.5 text-xs text-[var(--text-secondary)]">
+              <span>موديل Gemini</span>
+              <input
+                type="text"
+                dir="ltr"
+                value={form.geminiModel}
+                onChange={(e) =>
+                  setForm((f) => ({ ...f, geminiModel: e.target.value }))
+                }
+                placeholder="gemini-2.5-flash"
+                className="rounded-lg border border-[var(--border-stroke)] bg-[var(--bg-subtle)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
+              />
+            </label>
+
+            <label className="flex flex-col gap-1.5 text-xs text-[var(--text-secondary)]">
+              <span>موديل OpenAI ChatGPT</span>
+              <input
+                type="text"
+                dir="ltr"
+                value={form.openaiModel}
+                onChange={(e) =>
+                  setForm((f) => ({ ...f, openaiModel: e.target.value }))
+                }
+                placeholder="gpt-4o-mini"
+                className="rounded-lg border border-[var(--border-stroke)] bg-[var(--bg-subtle)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
+              />
+            </label>
+
+            <label className="flex flex-col gap-1.5 text-xs text-[var(--text-secondary)]">
+              <span>موديل DeepSeek</span>
+              <input
+                type="text"
+                dir="ltr"
+                value={form.deepseekModel}
+                onChange={(e) =>
+                  setForm((f) => ({ ...f, deepseekModel: e.target.value }))
+                }
+                placeholder="deepseek-chat"
+                className="rounded-lg border border-[var(--border-stroke)] bg-[var(--bg-subtle)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
+              />
+            </label>
           </div>
 
           <div className="flex flex-wrap gap-5 pt-1 text-xs text-[var(--text-primary)]">
@@ -272,6 +330,17 @@ export function SettingsPage() {
                   <Key20Regular />
                   حفظ آمن
                 </button>
+
+                {st?.configured && (
+                  <button
+                    type="button"
+                    aria-label={`حذف مفتاح ${label}`}
+                    onClick={() => void handleDeleteKey(id, label)}
+                    className="inline-flex cursor-pointer items-center justify-center rounded-lg p-1.5 text-[var(--accent-danger)] hover:bg-[var(--accent-danger-bg)]"
+                  >
+                    <Delete20Regular />
+                  </button>
+                )}
               </div>
             );
           })}

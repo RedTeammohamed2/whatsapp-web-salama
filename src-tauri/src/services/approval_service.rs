@@ -1,10 +1,8 @@
-use crate::models::{
-    AppError, ApprovalItemView, ApprovedVia, LogLevel,
-};
+use crate::models::{AppError, ApprovalItemView, ApprovedVia, LogLevel, SystemNotice};
+use crate::repositories::approval_repo::NewApproval;
 use crate::repositories::{
     ApprovalRepo, AuditLogRepo, ContactRepo, MessageRepo, PromptRepo, SettingsRepo,
 };
-use crate::repositories::approval_repo::NewApproval;
 use crate::services::ai::{AiClarifyRequest, AiDraftRequest, AiOrchestratorService};
 use crate::services::debounce_service::DebouncedBatch;
 use crate::services::rate_limiter::OutboundRateLimiter;
@@ -65,7 +63,7 @@ impl ApprovalService {
         &self,
         app: &AppHandle,
         batch: DebouncedBatch,
-    ) -> Result<(), AppError> {
+    ) -> Result<ApprovalItemView, AppError> {
         let settings = self.settings.get_all().await?;
         let contact = self
             .contacts
@@ -92,10 +90,12 @@ impl ApprovalService {
             })
             .collect();
 
-        let contact_name = if batch.contact_name.trim().is_empty() {
-            contact.phone_e164.clone()
-        } else {
+        let contact_name = if !batch.contact_name.trim().is_empty() {
             batch.contact_name.clone()
+        } else if !contact.display_name.trim().is_empty() {
+            contact.display_name.clone()
+        } else {
+            contact.phone_e164.clone()
         };
 
         let (provider_kind, model, ai_resp) = match self
@@ -115,37 +115,64 @@ impl ApprovalService {
         {
             Ok(res) => res,
             Err(err) => {
+                let msg = format!("فشل تلخيص رسالة {contact_name}: {err}");
                 let _ = self
                     .logs
-                    .insert(
-                        LogLevel::Error,
-                        "ai_orchestrator",
-                        &format!("فشل تلخيص رسالة {contact_name}: {err}"),
-                        None,
-                    )
+                    .insert(LogLevel::Error, "ai_orchestrator", &msg, None)
                     .await;
+                let _ = app.emit("logs:updated", ());
+                let _ = app.emit(
+                    "system:notice",
+                    SystemNotice {
+                        level: "warning".to_string(),
+                        message: msg,
+                    },
+                );
                 return Err(err);
             }
         };
 
-        let short_code = generate_short_code();
         let source_ids_json =
             serde_json::to_string(&batch.message_ids).unwrap_or_else(|_| "[]".to_string());
 
-        let approval_id = self
-            .approvals
-            .create_pending(NewApproval {
-                short_code: &short_code,
-                contact_id: contact.id,
-                prompt_id,
-                ai_provider: provider_kind.as_str(),
-                ai_model: &model,
-                source_message_ids_json: &source_ids_json,
-                source_preview: &batch.combined_text,
-                summary_text: &ai_resp.summary_ar,
-                suggested_reply: &ai_resp.suggested_reply,
-            })
-            .await?;
+        // Retry short-code generation on the rare chance of a UNIQUE collision.
+        let mut short_code = generate_short_code();
+        let mut approval_id = None;
+        let mut last_db_err: Option<AppError> = None;
+        for _ in 0..5 {
+            match self
+                .approvals
+                .create_pending(NewApproval {
+                    short_code: &short_code,
+                    contact_id: contact.id,
+                    prompt_id,
+                    ai_provider: provider_kind.as_str(),
+                    ai_model: &model,
+                    source_message_ids_json: &source_ids_json,
+                    source_preview: &batch.combined_text,
+                    summary_text: &ai_resp.summary_ar,
+                    suggested_reply: &ai_resp.suggested_reply,
+                })
+                .await
+            {
+                Ok(id) => {
+                    approval_id = Some(id);
+                    break;
+                }
+                Err(err) => {
+                    last_db_err = Some(err);
+                    short_code = generate_short_code();
+                }
+            }
+        }
+        let approval_id = match approval_id {
+            Some(id) => id,
+            None => {
+                return Err(last_db_err.unwrap_or_else(|| {
+                    AppError::Conflict("تعذّر حفظ مسودة الموافقة".to_string())
+                }));
+            }
+        };
 
         // Forward summary to owner's target WhatsApp number if configured.
         if !settings.target_summary_phone.trim().is_empty() {
@@ -158,7 +185,11 @@ impl ApprovalService {
                     &ai_resp.suggested_reply,
                 );
                 self.rate_limiter.acquire_slot().await;
-                match self.sidecar.send_message(&target_jid, &summary_msg, None).await {
+                match self
+                    .sidecar
+                    .send_message(&target_jid, &summary_msg, None)
+                    .await
+                {
                     Ok(wa_msg_id) => {
                         let _ = self
                             .approvals
@@ -166,15 +197,13 @@ impl ApprovalService {
                             .await;
                     }
                     Err(err) => {
+                        let warn_msg =
+                            format!("تعذّر إرسال ملخص {short_code} لرقمك الهدف: {err}");
                         let _ = self
                             .logs
-                            .insert(
-                                LogLevel::Warn,
-                                "summary_forward",
-                                &format!("تعذّر إرسال ملخص {short_code} لرقمك الهدف: {err}"),
-                                None,
-                            )
+                            .insert(LogLevel::Warn, "summary_forward", &warn_msg, None)
                             .await;
+                        let _ = app.emit("logs:updated", ());
                     }
                 }
             }
@@ -190,28 +219,93 @@ impl ApprovalService {
             )
             .await;
 
-        if let Some(view) = self.approvals.get_view_by_id(approval_id).await? {
-            let _ = app.emit("approval:created", &view);
-            let _ = app
-                .notification()
-                .builder()
-                .title(format!("مسودة رد جديدة ({short_code})"))
-                .body(format!("{contact_name}: {}", ai_resp.summary_ar))
-                .show();
+        let view = self
+            .approvals
+            .get_view_by_id(approval_id)
+            .await?
+            .ok_or_else(|| AppError::NotFound("approval_item".to_string()))?;
+
+        let _ = app.emit("approval:created", &view);
+        let _ = app.emit("logs:updated", ());
+        let _ = app
+            .notification()
+            .builder()
+            .title(format!("مسودة رد جديدة ({short_code})"))
+            .body(format!("{contact_name}: {}", ai_resp.summary_ar))
+            .show();
+
+        Ok(view)
+    }
+
+    /// Manually triggers AI summarization + draft generation (+ summary forwarding)
+    /// for any synced/existing chat using its most recent messages.
+    pub async fn summarize_contact_now(
+        &self,
+        app: &AppHandle,
+        contact_id: i64,
+    ) -> Result<ApprovalItemView, AppError> {
+        let contact = self
+            .contacts
+            .find_by_id(contact_id)
+            .await?
+            .ok_or_else(|| AppError::NotFound("contact".to_string()))?;
+
+        let recent = self.messages.recent_context_for_contact(contact_id, 6).await?;
+        if recent.is_empty() {
+            return Err(AppError::Validation(
+                "لا توجد رسائل مسجلة في هذه المحادثة لتلخيصها بعد.".to_string(),
+            ));
         }
 
-        Ok(())
+        let incoming: Vec<_> = recent.iter().filter(|m| m.direction == "IN").collect();
+        let target_msgs: Vec<_> = if incoming.is_empty() {
+            recent.iter().collect()
+        } else {
+            incoming.into_iter().rev().take(4).rev().collect()
+        };
+
+        let message_ids: Vec<i64> = target_msgs.iter().map(|m| m.id).collect();
+        let combined_text = target_msgs
+            .iter()
+            .map(|m| m.body.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        self.process_debounced_batch(
+            app,
+            DebouncedBatch {
+                batch_id: uuid::Uuid::new_v4().to_string(),
+                contact_id: contact.id,
+                contact_jid: contact.jid,
+                contact_name: contact.display_name,
+                message_ids,
+                combined_text,
+            },
+        )
+        .await
     }
 
     /// Handles quick-reply approval/reject/edit commands received from the owner's WhatsApp target number.
+    /// Returns `true` if the message was consumed as an owner command (or self-summary echo).
     pub async fn handle_owner_whatsapp_command(
         &self,
         app: &AppHandle,
+        wa_msg_id: &str,
         text: &str,
         quoted_msg_id: Option<&str>,
-    ) -> Result<(), AppError> {
+    ) -> Result<bool, AppError> {
+        // Strict anti-loop: ignore our own forwarded summary message echo.
+        if self
+            .approvals
+            .find_by_summary_wa_msg_id(wa_msg_id)
+            .await?
+            .is_some()
+        {
+            return Ok(true);
+        }
+
         let Some(cmd) = parse_owner_command(text, quoted_msg_id) else {
-            return Ok(());
+            return Ok(false);
         };
 
         let target = if let Some(ref qid) = cmd.quoted_msg_id {
@@ -223,7 +317,7 @@ impl ApprovalService {
         };
 
         let Some(info) = target else {
-            return Ok(());
+            return Ok(false);
         };
 
         match cmd.action {
@@ -243,7 +337,7 @@ impl ApprovalService {
                     .await;
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Atomically locks a PENDING approval item, applies rate-limiting + natural typing jitter, and sends via WhatsApp.
@@ -300,7 +394,10 @@ impl ApprovalService {
             .unwrap_or_else(|| target.suggested_reply.clone());
 
         self.rate_limiter.acquire_slot().await;
-        let _ = self.sidecar.send_typing(&target.contact_jid, "composing").await;
+        let _ = self
+            .sidecar
+            .send_typing(&target.contact_jid, "composing")
+            .await;
         tokio::time::sleep(OutboundRateLimiter::random_typing_delay()).await;
 
         match self
@@ -316,11 +413,18 @@ impl ApprovalService {
                     .insert_message(&wa_msg_id, target.contact_id, "OUT", &final_text, None, now)
                     .await;
                 let _ = self
+                    .contacts
+                    .touch_last_message(target.contact_id, now)
+                    .await;
+                let _ = self
                     .logs
                     .insert(
                         LogLevel::Info,
                         "approval_send",
-                        &format!("تم إرسال الرد المعتمد ({}) إلى {}", target.short_code, target.contact_name),
+                        &format!(
+                            "تم إرسال الرد المعتمد ({}) إلى {}",
+                            target.short_code, target.contact_name
+                        ),
                         None,
                     )
                     .await;
@@ -340,6 +444,7 @@ impl ApprovalService {
                 if let Some(view) = self.approvals.get_view_by_id(id).await? {
                     let _ = app.emit("approval:updated", &view);
                 }
+                let _ = app.emit("logs:updated", ());
                 return Err(err);
             }
         }
@@ -350,6 +455,7 @@ impl ApprovalService {
             .await?
             .ok_or_else(|| AppError::NotFound("approval_item".to_string()))?;
         let _ = app.emit("approval:updated", &view);
+        let _ = app.emit("logs:updated", ());
         Ok(view)
     }
 
@@ -378,6 +484,7 @@ impl ApprovalService {
             )
             .await;
         let _ = app.emit("approval:updated", &view);
+        let _ = app.emit("logs:updated", ());
         Ok(view)
     }
 
@@ -458,7 +565,9 @@ impl ApprovalService {
             .update_draft_reply(id, &ai_resp.suggested_reply)
             .await?;
         if !updated {
-            return Err(AppError::Conflict("لا يمكن إعادة صياغة طلب تمت معالجته".to_string()));
+            return Err(AppError::Conflict(
+                "لا يمكن إعادة صياغة طلب تمت معالجته".to_string(),
+            ));
         }
 
         let view = self

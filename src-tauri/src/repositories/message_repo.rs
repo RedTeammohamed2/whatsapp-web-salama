@@ -1,6 +1,15 @@
 use crate::models::{AppError, ChatMessage, PageRequest, PaginatedResponse};
 use sqlx::SqlitePool;
 
+#[derive(Debug, Clone)]
+pub struct InsertMessageBatchRow {
+    pub wa_message_id: String,
+    pub contact_id: i64,
+    pub direction: String,
+    pub body: String,
+    pub timestamp: i64,
+}
+
 #[derive(Clone)]
 pub struct MessageRepo {
     pool: SqlitePool,
@@ -39,6 +48,35 @@ impl MessageRepo {
             return Ok(None);
         }
         Ok(Some(res.last_insert_rowid()))
+    }
+
+    /// Bulk-inserts synced history messages inside a single SQLite transaction, ignoring duplicates.
+    pub async fn insert_batch(&self, rows: &[InsertMessageBatchRow]) -> Result<usize, AppError> {
+        if rows.is_empty() {
+            return Ok(0);
+        }
+        let mut inserted = 0usize;
+        let mut tx = self.pool.begin().await?;
+        for row in rows {
+            let res = sqlx::query(
+                r#"
+                INSERT OR IGNORE INTO messages (wa_message_id, contact_id, direction, body, batch_id, timestamp)
+                VALUES (?1, ?2, ?3, ?4, NULL, ?5)
+                "#,
+            )
+            .bind(&row.wa_message_id)
+            .bind(row.contact_id)
+            .bind(&row.direction)
+            .bind(&row.body)
+            .bind(row.timestamp)
+            .execute(&mut *tx)
+            .await?;
+            if res.rows_affected() > 0 {
+                inserted += 1;
+            }
+        }
+        tx.commit().await?;
+        Ok(inserted)
     }
 
     /// Returns recent messages for AI context in chronological order (oldest -> newest).

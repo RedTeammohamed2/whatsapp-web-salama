@@ -8,6 +8,7 @@ import (
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -26,18 +27,36 @@ type Bridge struct {
 	client    *whatsmeow.Client
 	container *sqlstore.Container
 	emit      Emitter
+	ctx       context.Context
 }
 
 func NewBridge(emit Emitter) *Bridge {
-	return &Bridge{emit: emit}
+	store.SetOSInfo("Salama WA", [3]uint32{0, 1, 0})
+	return &Bridge{
+		emit: emit,
+		ctx:  context.Background(),
+	}
 }
 
 func (b *Bridge) Connect(ctx context.Context, sessionDBPath string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
+	b.ctx = ctx
+
 	if b.client != nil && b.client.IsConnected() {
+		if b.client.Store.ID != nil {
+			b.emit(protocol.NewEvent("event:connected", protocol.ConnectedEvent{
+				SelfJID:  b.client.Store.ID.String(),
+				PushName: b.client.Store.PushName,
+			}))
+		}
 		return nil
+	}
+
+	if b.client != nil {
+		b.client.Disconnect()
+		b.client = nil
 	}
 
 	if b.container == nil {
@@ -167,57 +186,76 @@ func (b *Bridge) handleEvent(raw any) {
 	case *events.Connected:
 		b.mu.Lock()
 		cli := b.client
+		ctx := b.ctx
 		b.mu.Unlock()
 		if cli != nil && cli.Store.ID != nil {
 			b.emit(protocol.NewEvent("event:connected", protocol.ConnectedEvent{
 				SelfJID:  cli.Store.ID.String(),
 				PushName: cli.Store.PushName,
 			}))
+			go func() {
+				_, _ = b.SyncContacts(ctx)
+			}()
 		}
+
+	case *events.OfflineSyncCompleted:
+		b.mu.Lock()
+		ctx := b.ctx
+		b.mu.Unlock()
+		go func() {
+			_, _ = b.SyncContacts(ctx)
+		}()
+
+	case *events.HistorySync:
+		b.mu.Lock()
+		ctx := b.ctx
+		b.mu.Unlock()
+		go b.handleHistorySync(ctx, evt)
+
 	case *events.Disconnected:
 		b.emit(protocol.NewEvent("event:disconnected", protocol.DisconnectedEvent{Reason: "network"}))
+
 	case *events.LoggedOut:
 		b.emit(protocol.NewEvent("event:disconnected", protocol.DisconnectedEvent{Reason: "logged_out"}))
+
 	case *events.Message:
 		text, quotedID := extractTextAndQuote(evt.Message)
 		if strings.TrimSpace(text) == "" {
 			return
 		}
+
+		b.mu.Lock()
+		cli := b.client
+		ctx := b.ctx
+		b.mu.Unlock()
+
+		// For DMs, alt address is RecipientAlt when FromMe else SenderAlt.
+		altJID := evt.Info.SenderAlt
+		if evt.Info.IsFromMe && !evt.Info.RecipientAlt.IsEmpty() {
+			altJID = evt.Info.RecipientAlt
+		}
+
+		resolvedJID, ok := b.resolveChatJID(ctx, cli, evt.Info.Chat, altJID)
+		if !ok {
+			return
+		}
+
+		pushFallback := evt.Info.PushName
+		if evt.Info.IsFromMe {
+			// Don't overwrite the customer's display name with our own push name.
+			pushFallback = ""
+		}
+		displayName := b.resolveDisplayName(ctx, cli, resolvedJID, pushFallback)
+
 		b.emit(protocol.NewEvent("event:incoming_message", protocol.IncomingMessageEvent{
 			WaMsgID:     evt.Info.ID,
-			SenderJID:   evt.Info.Chat.ToNonAD().String(),
-			SenderName:  evt.Info.PushName,
-			IsGroup:     evt.Info.IsGroup,
+			SenderJID:   resolvedJID.String(),
+			SenderName:  displayName,
+			IsGroup:     evt.Info.IsGroup || resolvedJID.Server == types.GroupServer,
 			FromMe:      evt.Info.IsFromMe,
 			Text:        text,
 			QuotedMsgID: quotedID,
 			Timestamp:   evt.Info.Timestamp.Unix(),
 		}))
 	}
-}
-
-func extractTextAndQuote(msg *waE2E.Message) (string, *string) {
-	if msg == nil {
-		return "", nil
-	}
-	if msg.Conversation != nil && *msg.Conversation != "" {
-		return *msg.Conversation, nil
-	}
-	if ext := msg.ExtendedTextMessage; ext != nil {
-		var quoted *string
-		if ext.ContextInfo != nil && ext.ContextInfo.StanzaID != nil && *ext.ContextInfo.StanzaID != "" {
-			id := *ext.ContextInfo.StanzaID
-			quoted = &id
-		}
-		if ext.Text != nil {
-			return *ext.Text, quoted
-		}
-	}
-	if img := msg.ImageMessage; img != nil && img.Caption != nil {
-		return *img.Caption, nil
-	}
-	if doc := msg.DocumentMessage; doc != nil && doc.Caption != nil {
-		return *doc.Caption, nil
-	}
-	return "", nil
 }
